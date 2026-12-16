@@ -1,5 +1,16 @@
 # راهنمای کلاینت Aether برای OpenWrt
 
+## قابلیت‌های هستهٔ ۲٫۵ در کلاینت ۰٫۱۲
+
+برای پراکسی دارای رمز، نشانی را با دستور `aether-ctl set handshake_via` روی روتر تنظیم کنید. نشانی در فایل `/etc/aether/handshake-via` با مجوز ۰۶۰۰ ذخیره می‌شود و LuCI فقط مقدار `private` را می‌بیند. با `aether-ctl set handshake_via auto` نشانی ذخیره‌شده را پاک کنید. رمز را در آرگومان‌های دستی یا تاریخچهٔ پوسته قرار ندهید.
+
+- برای اتصال اولیهٔ HTTP/3 از طریق یک واسط، در `handshake_via` کد دوحرفی منطقهٔ Psiphon یا نشانی پراکسی مانند `socks5://127.0.0.1:1080` را وارد کنید. پس از برقراری اتصال، ترافیک از خط خودتان عبور می‌کند. این حالت به IPv4 نیاز دارد. پیش از فعال‌کردن HTTP/2 یا حالت معکوس، این گزینه را پاک کنید. نشانی پراکسی را هم‌زمان با `upstream_proxy` تنظیم نکنید.
+- گزینهٔ `opener` اولین بستهٔ HTTP/3 را تعیین می‌کند. گزینه‌های `auto`، `stun`، `quic-v2` و `off` در دسترس‌اند.
+- در حالت مدرن `gool`، گزینهٔ `nat64` در حالت خودکار دروازه‌های مجاز طبق موقعیت خروجی را امتحان می‌کند. اگر پاسخی نگیرد یا واسط اتصال اولیه فعال باشد، مستقیم وصل می‌شود. برای انتخاب دستی از `NL,GB`، `FI`، `US` یا پیشوند IPv6 با طول `/96` استفاده کنید. برای غیرفعال‌کردن، `off` را انتخاب کنید.
+- برای `masque_sni` یک نام دامنه یا چند نام با ویرگول انگلیسی وارد کنید. با دستور `aether-ctl set masque_sni auto` به پیش‌فرض برگردید. سپس `aether-ctl restart` و `aether-ctl check-ip` را اجرا کنید.
+- پیش از ارتقا، دستور دستی را بررسی کنید. هر دو شکل `--protocol warp` و `--protocol=warp` اکنون WireGuard را انتخاب می‌کنند. اگر MASQUE می‌خواهید از `--masque` استفاده کنید. فقط پس از تأیید انتخاب WireGuard از `--accept-warp-wireguard` استفاده کنید. ساعت روتر و گواهی‌های ریشه را برای ورود به Zero Trust و دریافت پل‌ها بررسی کنید.
+- برای بازگشت، `aether-ctl change-version v2.4.0 --start` را اجرا کنید. تنظیمات جدید و فهرست نام‌ها حفظ می‌شوند ولی به هستهٔ قدیمی ارسال نمی‌شوند.
+
 این کلاینت هسته Aether را با OpenWrt یکپارچه می‌کند. باینری Aether، سرویس
 procd، دستور `aether-ctl` و صفحه LuCI در مسیر **Services -> Aether** نصب می‌شوند.
 
@@ -75,6 +86,8 @@ Aether یک پراکسی محلی SOCKS5 ایجاد می‌کند و ترافی�
 - **Data-plane Watchdog** ترافیک SOCKS5 را دوره‌ای تست می‌کند و پس از چند خطای
   متوالی، هسته گیرکرده را متوقف می‌کند تا procd یک نمونه سالم اجرا کند. برای
   فعال شدن آن باید `curl` نصب باشد.
+- گزینهٔ **Wait for WARP Connection** با نام `watchdog_wait_ready` به‌صورت پیش‌فرض روشن است. واچ‌داگ گزارش‌های فرایند فعلی هسته را می‌خواند. هنگام ثبت حساب یا تکرار ثبت، شمارندهٔ خطا صفر می‌شود. در حالت مدرن `gool` اتصال لایهٔ بیرونی MASQUE به‌تنهایی کافی نیست. پس از اتصال کامل، مهلت `watchdog_startup_grace` (پیش‌فرض ۱۲۰ ثانیه) شروع می‌شود و پس از پایان آن خطاها شمرده می‌شوند. اگر پیام آمادگی در گزارش‌ها نباشد، درخواست موفق از طریق SOCKS می‌تواند اتصال را تأیید کند.
+  اگر ثبت حساب متوقف بماند، انتظار ممکن است نامحدود باشد. گزارش‌ها را با `logread -e aether` بررسی کنید. برای شروع مهلت از زمان اجرای فرایند، دستور `aether-ctl set watchdog_wait_ready 0` را اجرا و سرویس را دوباره راه‌اندازی کنید. برای فعال‌سازی مجدد مقدار ۱ را قرار دهید. حالت‌های مستقل Tor و Psiphon از زمان اجرای فرایند استفاده می‌کنند.
 
 ## Zero Trust
 
@@ -252,7 +265,7 @@ aether-ctl check-tor        # IP خروجی و وضعیت IsTor (نام مستع
 اگر شنونده Tor اتصال می‌پذیرد اما bootstrap تمام نمی‌شود، در
 `logread -e aether` دنبال `problem with filesystem permissions` بگردید. Arti
 state را وقتی والدهای آن root-owned نباشند یا برای گروه/دیگران قابل نوشتن باشند
-رد می‌کند. سرویس هنگام هر شروع Tor، مالکیت و modeهای `/` و `/etc` را ترمیم می‌کند.
+رد می‌کند. سرویس تنها دربارهٔ مجوزهای نامناسب `/` و `/etc` هشدار می‌دهد.
 
 ## خط فرمان سفارشی
 
@@ -303,7 +316,7 @@ aether-ctl set ech auto                         # فعال‌سازی کشف ECH
 aether-ctl set tor_mode tunnel                  # Tor از طریق WARP (هسته v2+)
 aether-ctl set command_mode manual               # آرگومان‌های سفارشی هسته
 aether-ctl set custom_command '--bind 0.0.0.0:1819 --wg'  # آرگومان‌های جداشده با فاصله
-aether-ctl set upstream_proxy socks5://192.168.1.9:1082
+aether-ctl set upstream_proxy socks5://192.0.2.10:1082
 aether-ctl update
 aether-ctl change-version v1.5.0 --start
 aether-ctl update --version v1.5.0 --start
@@ -326,15 +339,15 @@ aether-ctl stop              # توقف همین حالا، مستقل از تن
 را restart می‌کند.
 
 ```sh
-wget -qO /tmp/aether-install.sh https://raw.githubusercontent.com/moein8668-git/aether-openwrt-client/main/install.sh
-chmod +x /tmp/aether-install.sh
-/tmp/aether-install.sh --start
+setup=$(wget -qO- https://raw.githubusercontent.com/moein8668-git/aether-openwrt-client/main/setup.sh) && sh -c "$setup" aether --start
 ```
 
-نصب‌کننده حداکثر پنج نسخه پایدار هسته از v1.5.0 به بعد را نمایش می‌دهد و
-پیش‌فرض آن v2.4.0 است. برای automation از `--non-interactive` استفاده کنید و
+ابتدا کلاینت را با شماره یا تگ انتخاب کنید. Enter شاخهٔ main را انتخاب می‌کند. دستور `aether-ctl update --client v0.10.0 --check` فقط فایل‌های کلاینت را بررسی می‌کند. پیش از بازگشت به نسخه‌های قبلی پشتیبان بگیرید.
+
+نصب‌کنندهٔ نسخهٔ ۰٫۱۲ حداکثر پنج نسخه پایدار هسته از v1.5.0 به بعد را نمایش می‌دهد و
+پیش‌فرض آن v2.5.0 است. برای automation از `--non-interactive` استفاده کنید و
 برای نسخه مشخص v1.5.0 به بعد `--version vX.Y.Z` را بدهید. دستور
-`aether-ctl update` آخرین updater ریپو را دریافت کرده و همین فرآیند نصب را
+`aether-ctl update` همین منوی انتخاب نسخه و فرآیند نصب را
 اجرا می‌کند؛ `aether-ctl change-version vX.Y.Z` میانبر مشخص برای تغییر نسخه
 هسته است. پیش از شروع و پیش از رندر فرم LuCI، نسخه هسته تشخیص داده می‌شود.
 در v1.5 گزینه‌های مخصوص v1.6 شامل HTTP CONNECT proxy، MASQUE startup deadline
@@ -356,9 +369,7 @@ chmod +x /tmp/aether-install.sh
 در حذف معمولی، کانفیگ و هویت‌ها باقی می‌مانند:
 
 ```sh
-wget -qO /tmp/aether-uninstall.sh https://raw.githubusercontent.com/moein8668-git/aether-openwrt-client/main/uninstall.sh
-chmod +x /tmp/aether-uninstall.sh
-/tmp/aether-uninstall.sh
+setup=$(wget -qO- https://raw.githubusercontent.com/moein8668-git/aether-openwrt-client/main/setup.sh) && sh -c "$setup" aether --uninstall
 ```
 
 فقط زمانی از `--purge` استفاده کنید که می‌خواهید `/etc/config/aether` و
@@ -373,17 +384,13 @@ chmod +x /tmp/aether-uninstall.sh
 - اگر سرویس روشن است ولی ترافیک عبور نمی‌کند، کمی برای watchdog صبر کنید یا
   `aether-ctl restart` را اجرا کنید.
 - اگر Tor روی `:1820` گوش می‌دهد اما وصل نمی‌شود، در لاگ دنبال
-  `problem with filesystem permissions` بگردید. سرویس در شروع Tor مالکیت و mode
-  `/` و `/etc` را ترمیم می‌کند؛ bootstrap Tor، به‌خصوص روی تونل چندمرحله‌ای، ممکن
-  است چند دقیقه طول بکشد.
+  `problem with filesystem permissions` بگردید. مالکیت و مجوزهای پوشهٔ Tor و پوشه‌های والد را بررسی کنید.
 - در حالت فرمان دستی، هسته دقیقاً آرگومان‌های شما را اجرا می‌کند؛ نبودن `--tor`
   یعنی حتی با `tor_mode=tunnel` نیز Tor اجرا نمی‌شود. مسیر باینری در ابتدای
   فرمان paste‌شده حذف می‌شود تا دوبار ارسال نشود.
 - اگر `aether-ctl test <host>` صفحه راهنما را چاپ می‌کند، `aether-ctl` نصب‌شده
   قدیمی و فاقد dispatch مربوط به `test` است؛ فایل‌های کلاینت را به‌روزرسانی کنید.
-- استقرار overlay پوشه `files/` با root می‌تواند modeهای `/` و `/etc` را از tar
-  بازنویسی کند (tarهای ویندوز ممکن است `0777` ذخیره کنند). سپس سرویس را restart
-  کنید تا ترمیم Tor اجرا شود.
+- هنگام نصب دستی، فایل‌ها را جداگانه کپی کنید تا مجوزهای پوشه‌های سیستم تغییر نکنند.
 - صفحه خالی LuCI همراه با `TypeError: Class must be a descendant of
   CBIAbstractValue` معمولاً یعنی صفحه cache شده به widgetی اشاره می‌کند که در
   `form.js` وجود ندارد؛ با `Ctrl+F5` hard refresh کنید.

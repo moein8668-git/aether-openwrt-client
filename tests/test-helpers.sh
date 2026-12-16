@@ -5,8 +5,6 @@
 
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 CTL="$ROOT/files/usr/bin/aether-ctl"
-INIT="$ROOT/files/etc/init.d/aether"
-WD="$ROOT/files/usr/bin/aether-watchdog"
 INSTALL="$ROOT/install.sh"
 PASS=0
 FAIL=0
@@ -16,16 +14,11 @@ load_fn() {
 	eval "$(sed -n "/^$2() {/,/^}/p" "$1")"
 }
 
-for fn in core_supports_v16 core_supports_v17 core_supports_v20 core_supports_v21 \
-	core_supports_v23 core_supports_v24 valid_upstream valid_domain valid_hostport valid_api_address \
+for fn in valid_hostport valid_api_address \
 	valid_exit_loc normalize_exit_loc reverse_capable valid_tls_list valid_tls_padding; do
 	load_fn "$CTL" "$fn"
 done
-# init.d has its own copy of valid_upstream: test it under another name.
-eval "$(sed -n '/^valid_upstream() {/,/^}/p' "$INIT" | sed 's/^valid_upstream()/init_valid_upstream()/')"
-# The watchdog carries its own copy of manual_opt: test both copies.
-load_fn "$CTL" manual_opt
-eval "$(sed -n '/^manual_opt() {/,/^}/p' "$WD" | sed 's/^manual_opt()/wd_manual_opt()/')"
+. "$ROOT/files/usr/share/aether/validate.sh"
 # The installer explains a failed HTTPS fetch (a stale clock is the usual cause).
 load_fn "$INSTALL" https_hint_text
 
@@ -54,25 +47,32 @@ t_ok "v2.4.0 v24" core_supports_v24 2.4.0
 t_ok "v2.10.0 v24" core_supports_v24 2.10.0
 t_ok "v3.0.0 v24" core_supports_v24 3.0.0
 t_no "garbage !v24" core_supports_v24 abc
+t_no "2.4 !v25" core_supports_v25 2.4.0
+t_ok "2.5 v25" core_supports_v25 2.5.0
+t_ok "2.10 v25" core_supports_v25 2.10.0
+t_no "unknown !v25" core_supports_v25 unknown
+t_ok "two names" valid_v25_option masque_sni one.example,two.example
+t_no "empty name" valid_v25_option masque_sni one.example,
+t_no "bad helper port" valid_handshake socks5://localhost:65536
+t_ok "helper region" valid_handshake DE
+t_no "bad helper path" valid_handshake http://localhost:8080/path
 
 # --- upstream validation (ctl and init.d must agree) ------------------
-for fn in valid_upstream init_valid_upstream; do
-	t_ok "$fn host:port" $fn 127.0.0.1:1080
-	t_ok "$fn socks5" $fn socks5://127.0.0.1:1080
-	t_ok "$fn socks5h creds" $fn socks5h://user:pw@10.0.0.2:1080
-	t_ok "$fn http" $fn http://proxy.example.com:8080
-	t_ok "$fn https no creds" $fn https://proxy.example.com:443
-	t_ok "$fn ipv6" $fn 'socks5://[::1]:1080'
-	t_no "$fn https creds" $fn https://u:p@proxy.example.com:443
-	t_no "$fn empty" $fn ''
-	t_no "$fn no port" $fn socks5://127.0.0.1
-	t_no "$fn port 0" $fn 127.0.0.1:0
-	t_no "$fn port 70000" $fn 127.0.0.1:70000
-	t_no "$fn bad scheme" $fn ftp://127.0.0.1:21
-	t_no "$fn port text" $fn 127.0.0.1:abc
-	t_no "$fn only port" $fn :1080
-	t_no "$fn bare ipv6" $fn ::1:1080
-done
+t_ok "valid_upstream host:port" valid_upstream 127.0.0.1:1080
+t_ok "valid_upstream socks5" valid_upstream socks5://127.0.0.1:1080
+t_ok "valid_upstream socks5h creds" valid_upstream socks5h://user:pw@10.0.0.2:1080
+t_ok "valid_upstream http" valid_upstream http://proxy.example.com:8080
+t_ok "valid_upstream https no creds" valid_upstream https://proxy.example.com:443
+t_ok "valid_upstream ipv6" valid_upstream 'socks5://[::1]:1080'
+t_no "valid_upstream https creds" valid_upstream https://u:p@proxy.example.com:443
+t_no "valid_upstream empty" valid_upstream ''
+t_no "valid_upstream no port" valid_upstream socks5://127.0.0.1
+t_no "valid_upstream port 0" valid_upstream 127.0.0.1:0
+t_no "valid_upstream port 70000" valid_upstream 127.0.0.1:70000
+t_no "valid_upstream bad scheme" valid_upstream ftp://127.0.0.1:21
+t_no "valid_upstream port text" valid_upstream 127.0.0.1:abc
+t_no "valid_upstream only port" valid_upstream :1080
+t_no "valid_upstream bare ipv6" valid_upstream ::1:1080
 
 # --- domain validation --------------------------------------------------
 t_ok "domain www.cloudflare.com" valid_domain www.cloudflare.com
@@ -144,14 +144,12 @@ t_no "reverse wg" reverse_capable wg 2.4.0 modern
 t_no "reverse unknown protocol" reverse_capable foo 2.4.0 modern
 
 # --- manual command line parsing (ctl and watchdog must agree) ----------
-for fn in manual_opt wd_manual_opt; do
-	t_eq "$fn space form" '127.0.0.1:1900' $fn '--bind 127.0.0.1:1900 --wg' --bind
-	t_eq "$fn equals form" '1.2.3.4:5' $fn '--wg --bind=1.2.3.4:5' --bind
-	t_eq "$fn multiple flags" 'a:1' $fn '--bind a:1 --bind b:2' --bind
-	t_eq "$fn absent" '' $fn '--wg --noize balanced' --bind
-	t_eq "$fn socks alias" '127.0.0.1:1901' $fn '--socks 127.0.0.1:1901' --socks
-	t_eq "$fn trailing flag no value" '' $fn '--wg --bind' --bind
-done
+t_eq "manual_opt space form" '127.0.0.1:1900' manual_opt '--bind 127.0.0.1:1900 --wg' --bind
+t_eq "manual_opt equals form" '1.2.3.4:5' manual_opt '--wg --bind=1.2.3.4:5' --bind
+t_eq "manual_opt multiple flags" 'a:1' manual_opt '--bind a:1 --bind b:2' --bind
+t_eq "manual_opt absent" '' manual_opt '--wg --noize balanced' --bind
+t_eq "manual_opt socks alias" '127.0.0.1:1901' manual_opt '--socks 127.0.0.1:1901' --socks
+t_eq "manual_opt trailing flag no value" '' manual_opt '--wg --bind' --bind
 
 # --- TLS value lists (core 2.4 parses these and exits on a bad one) ------
 t_ok "ciphers chrome-ish" valid_tls_list 'ALL:!aPSK:!ECDSA+SHA1:!3DES' ciphers

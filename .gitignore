@@ -7,13 +7,38 @@ MEMORY.md
 TASKS.md
 FIX-PLAN.md
 WHATS-DONE.md
-V2-CORE-COMPATIBILITY-PLAN.md
-V2.4-CORE-COMPATIBILITY-PLAN.md
-V2.4-CORE-COMPATIBILITY-PLAN.fa.md
+/V*-CORE-COMPATIBILITY-PLAN*.md
 plans/
 core-GUIDE.en.md
 
 # --- local/tooling artifacts --------------------------------------------
 .commandcode/
-backup/
+[Bb]ackup/
 .dsh-write-probe.txt
+
+# Local router identities, private helper credentials and lab captures
+aether.toml
+aether-*.toml
+handshake-via
+*.log
+/fresh-*/
+/tests/results/
+
+# --- archives and generic secret material --------------------------------
+*.7z
+*.zip
+*.tar.gz
+.env
+.env.*
+*.key
+*.pem
+*.p12
+
+# --- editor / OS noise ---------------------------------------------------
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
+
+# --- test artifacts ------------------------------------------------------
+/output

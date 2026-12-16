@@ -1,10 +1,14 @@
+[![Aether OpenWrt Client](assets/aether-banner.svg)](assets/aether-logo.png)
+
 [فارسی](README-fa.md) | [English](README.md)
 
 راهنمای سریع: [راهنمای فارسی کلاینت](CLIENT-GUIDE.fa.md) | [English client guide](CLIENT-GUIDE.en.md)
 
 # Aether OpenWrt Client
 
-**نسخه کلاینت: v0.10.0**
+**نسخه کلاینت: v0.12.0**
+
+در هستهٔ ۲٫۵، `--protocol warp` به معنی WireGuard است. پیش از ارتقا دستور دستی را بررسی کنید. [راهنمای تنظیمات اتصال اولیه، NAT64 و SNI](CLIENT-GUIDE.fa.md) را بخوانید. برای بازگشت از `aether-ctl change-version v2.4.0 --start` استفاده کنید.
 
 اینتگریشن OpenWrt برای [Aether](https://github.com/CluvexStudio/Aether) — یک کلاینت دور زدن سانسور.
 
@@ -14,19 +18,21 @@
 
 - **OpenWrt 24.10 یا جدیدتر** (musl libc؛ apk روی 25.12+، opkg روی 24.10 و قدیمی‌تر)
 - تست شده روی OpenWrt 25.12.5 (x86_64)
-- ~10 MB فضای دیسک آزاد
+- فضای کافی برای هسته و ترنسپورت‌های انتخابی لازم است. هنگام ارتقا، برای دانلود و پشتیبان‌گیری از فایل‌های قبلی در `/tmp` هم فضای خالی در نظر بگیرید.
 - معماری‌ها: x86_64، arm64 (aarch64)، armv7
 
 ## نصب (یک خط)
 
 ```sh
-wget -qO /tmp/aether-install.sh https://raw.githubusercontent.com/moein8668-git/aether-openwrt-client/main/install.sh && chmod +x /tmp/aether-install.sh && /tmp/aether-install.sh --start
+setup=$(wget -qO- https://raw.githubusercontent.com/moein8668-git/aether-openwrt-client/main/setup.sh) && sh -c "$setup" aether --start
 ```
 
-در حین نصب از شما پرسیده می‌شود:
+ابتدا نسخهٔ کلاینت را انتخاب کنید. کلید Enter شاخهٔ main را انتخاب می‌کند. برای نسخه‌های منتشرشده، شمارهٔ فهرست یا نام تگ را وارد کنید. سپس نصب‌کنندهٔ همان نسخه، نسخهٔ هسته را می‌پرسد. پیش از بازگشت به نسخه‌های قدیمی از تنظیمات و هویت‌ها پشتیبان بگیرید. نسخه‌های قدیمی از نصب‌کننده و بررسی‌های ایمنی همان زمان استفاده می‌کنند.
+
+برای کلاینت ۰٫۱۲ گزینه‌های زیر هنگام نصب نمایش داده می‌شوند. نسخه‌های قدیمی پیش‌فرض‌های خود را دارند.
 
 - **نسخه هسته Aether**: حداکثر پنج ریلیز پایدار از v1.5.0 به بعد نمایش داده
-  می‌شود. با Enter نسخه پیش‌فرض v2.4.0 انتخاب می‌شود؛ می‌توانید یک گزینه یا
+  می‌شود. با Enter نسخه پیش‌فرض v2.5.0 انتخاب می‌شود؛ می‌توانید یک گزینه یا
   نسخه معتبر v1.5.0 به بعد را وارد کنید.
 - **curl نصب شود؟** به صورت پیش‌فرض **بله**. curl برای تست اتصال در LuCI و
   watchdog بازیابی تونل لازم است. با `--no-curl` از آن صرف‌نظر کنید؛ تونل کار
@@ -52,8 +58,7 @@ wget -qO /tmp/aether-install.sh https://raw.githubusercontent.com/moein8668-git/
   - پیکربندی کامل (پروتکل، حالت اسکن، obfuscation، HTTP/2 و غیره)
   - بخش Custom Command: خط فرمان تولیدشده/دستی هسته با پیش‌نمایش فرمان فعلی procd
 - **سرویس**: ادغام procd، شروع خودکار هنگام بوت
-- **watchdog بازیابی**: مسیر واقعی SOCKS5 را بررسی می‌کند و در صورت گیر کردن
-  هسته، پس از چند خطای متوالی آن را بازیابی می‌کند
+- **واچ‌داگ بازیابی** مسیر واقعی SOCKS5 را بررسی می‌کند. گزینهٔ **Wait for WARP Connection** با مقدار پیش‌فرض `watchdog_wait_ready=1` هنگام ثبت حساب خطاها را نمی‌شمارد و مهلت را پس از برقراری کامل تونل شروع می‌کند.
 - **زنجیره پروکسی بالادستی** (هسته v1.7+): خروج از طریق یک پروکسی دیگر
   SOCKS5/HTTP پیش از رسیدن به Cloudflare (از طریق پرچم `--upstream`)
 - **ECH** (هسته v1.9+): پیکربندی اختیاری Encrypted ClientHello
@@ -64,21 +69,18 @@ wget -qO /tmp/aether-install.sh https://raw.githubusercontent.com/moein8668-git/
 ## گزینه‌های نصب
 
 ```sh
-/tmp/aether-install.sh                 # فقط نصب
-/tmp/aether-install.sh --start         # نصب و شروع فوری
-/tmp/aether-install.sh --force-config  # بازنویسی کانفیگ موجود
-/tmp/aether-install.sh --no-curl       # رد شدن از پرامپت نصب curl
-/tmp/aether-install.sh --version v1.5.0 --start
-/tmp/aether-install.sh --non-interactive --start  # نسخه v2.4.0 بدون پرامپت
+# دریافت و بررسی بدون نصب
+setup=$(wget -qO- https://raw.githubusercontent.com/moein8668-git/aether-openwrt-client/main/setup.sh) && sh -c "$setup" aether --client v0.10.0 --check
+
+# انتخاب کلاینت و هسته بدون پرسش
+setup=$(wget -qO- https://raw.githubusercontent.com/moein8668-git/aether-openwrt-client/main/setup.sh) && sh -c "$setup" aether --client v0.10.0 --version v2.4.0 --non-interactive --start
 ```
 
 ## حذف نصب
 
 ```sh
-wget -qO /tmp/aether-uninstall.sh https://raw.githubusercontent.com/moein8668-git/aether-openwrt-client/main/uninstall.sh
-chmod +x /tmp/aether-uninstall.sh
-/tmp/aether-uninstall.sh           # حذف فایل‌های برنامه؛ حفظ کانفیگ و هویت‌ها
-/tmp/aether-uninstall.sh --purge   # حذف کانفیگ و داده‌های هویت نیز
+setup=$(wget -qO- https://raw.githubusercontent.com/moein8668-git/aether-openwrt-client/main/setup.sh) && sh -c "$setup" aether --uninstall
+# برای حذف دائمی تنظیمات و هویت‌ها، گزینهٔ --purge را اضافه کنید.
 ```
 
 ## دستورات CLI
@@ -97,7 +99,9 @@ aether-ctl passwall status            # نمایش وضعیت Passwall2 و نو�
 aether-ctl passwall localhost off     # توقف پروکسی ترافیک خود روتر توسط Passwall2
 aether-ctl passwall add-node          # ساخت نود socks اشاره‌کننده به Aether
 aether-ctl version
-aether-ctl update                       # دریافت updater جدید کلاینت؛ پیش‌فرض هسته v2.4.0 باقی می‌ماند
+aether-ctl update                       # انتخاب کلاینت و سپس هسته
+aether-ctl update --client v0.10.0 --version v2.4.0 --non-interactive --start
+aether-ctl update --client main --check
 aether-ctl change-version v1.5.0 --start
 aether-ctl update --version v1.5.0 --start
 aether-ctl set tor_mode tunnel            # Tor از طریق WARP (نیازمند بسته Tor در v2.0.0+)
@@ -107,11 +111,19 @@ aether-ctl set custom_command '--bind 0.0.0.0:1819 --wg'  # آرگومان‌ه�
 
 ## به‌روزرسانی
 
-دستور `aether-ctl update` آخرین `update.sh` این ریپو را دانلود و نصب‌کننده را
-دوباره اجرا می‌کند. کانفیگ `/etc/config/aether` و هویت‌های معتبر `/etc/aether`
-حفظ می‌شوند، مگر این‌که `--force-config` داده شود. فایل هسته همیشه با SHA-256
-ریلیز رسمی بررسی می‌شود. کلاینت از هسته v1.5.0 و جدیدتر پشتیبانی می‌کند و
-پیش‌فرض آن v2.4.0 است. پیش از شروع سرویس و پیش از رندر رابط LuCI، نسخه هسته
+پیش از به‌روزرسانی تغییرات معلق Aether را اعمال یا لغو کنید. نصب‌کنندهٔ نسخهٔ ۰٫۱۲ پیش از توقف سرویس، فایل‌های قبلی را در `/tmp` پشتیبان‌گیری می‌کند و در صورت شکست جایگزینی آن‌ها را برمی‌گرداند. برای این کار حافظهٔ آزاد لازم است. برای قطع برق یا توقف اجباری، نسخهٔ پشتیبان جداگانه داشته باشید.
+
+با آماده شدن تونل جایگزین، واچ‌داگ شمارندهٔ خطا و مهلت اولیه را از نو شروع می‌کند، حتی اگر شناسهٔ فرایند هسته تغییر نکند.
+
+دستورهای `aether-ctl update` و `update.sh` از منوی `setup.sh` استفاده می‌کنند.
+با Enter شاخهٔ `main` انتخاب می‌شود. در حالت `--non-interactive` شاخهٔ `main` و هستهٔ پیش‌فرض آن انتخاب می‌شوند.
+برای تعیین نسخهٔ کلاینت از `--client` و برای هسته از `--version` استفاده کنید.
+گزینهٔ `--check` فقط فایل‌های کلاینت را بدون نصب بررسی می‌کند.
+دستور `change-version` بدون نمایش منوی کلاینت از `main` استفاده می‌کند.
+پیش از بازگشت به نسخهٔ قدیمی پشتیبان بگیرید. اگر کلاینت قدیمی گزینهٔ `--client` را نمی‌شناسد از نصب‌کنندهٔ تک‌خطی استفاده کنید.
+
+کلاینت از هسته v1.5.0 و جدیدتر پشتیبانی می‌کند و
+پیش‌فرض آن v2.5.0 است. پیش از شروع سرویس و پیش از رندر رابط LuCI، نسخه هسته
 تشخیص داده می‌شود. در v1.5، گزینه‌های مخصوص v1.6 شامل HTTP CONNECT proxy،
 MASQUE startup deadline و کنترل سطح لاگ نمایش داده نشده و به هسته ارسال
 نمی‌شوند. نسخه‌های v1.6 پروفایل قابلیت v1.6 را دارند و نسخه‌های v1.7 زنجیره
@@ -163,28 +175,17 @@ UCI `wiw_outer` و `wiw_inner`؛ خالی = اسکن هر دو مرحله توس
 
 ## به‌روزرسانی دستی (از کامپیوتر شما)
 
-اگر ریپو را به صورت محلی کلون کرده‌اید و می‌خواهید فایل‌های به‌روزرسانی شده را بدون عبور از GitHub به روتر خود منتقل کنید:
+در پوستهٔ سازگار با POSIX از ریشهٔ مخزن اجرا کنید. ابتدا نشانی روتر را تنظیم کنید. این روش فقط فایل‌های کلاینت نصب‌شده را عوض می‌کند، تنظیمات و هویت‌ها و هسته را حفظ و سرویس را دوباره راه‌اندازی می‌کند. برای ارتقای کامل از نصب‌کننده استفاده کنید.
 
 ```sh
-# ایجاد آرشیو از دایرکتوری files
-cd aether-openwrt-client
-tar czf /tmp/aether-files.tar.gz files/
-
-# انتقال به روتر (OpenWrt سرور scp ندارد، از wget در روتر استفاده کنید)
-# در کامپیوتر شما، فایل را موقتاً سرو کنید:
-python -m http.server 8888 --directory /tmp
-
-# در روتر:
-wget -O /tmp/aether-files.tar.gz http://<your-pc-ip>:8888/aether-files.tar.gz
-tar xzf /tmp/aether-files.tar.gz -C /
-/etc/init.d/aether restart
-/etc/init.d/rpcd restart
-```
-
-یا فقط اسکریپت نصب را دوباره اجرا کنید (همیشه آخرین فایل‌ها را از GitHub دانلود می‌کند):
-
-```sh
-wget -qO /tmp/aether-install.sh https://raw.githubusercontent.com/moein8668-git/aether-openwrt-client/main/install.sh && chmod +x /tmp/aether-install.sh && /tmp/aether-install.sh --start
+router=root@192.168.1.1
+tar -C files -cf - etc/init.d/aether usr/bin/aether-ctl usr/bin/aether-run \
+  usr/bin/aether-watchdog usr/share/aether/validate.sh \
+  usr/share/luci/menu.d/luci-app-aether.json usr/share/rpcd/acl.d/luci-app-aether.json \
+  www/luci-static/resources/view/aether.js |
+ssh "$router" 'tar -xf - -C / &&
+  chmod 755 /etc/init.d/aether /usr/bin/aether-ctl /usr/bin/aether-run /usr/bin/aether-watchdog &&
+  /etc/init.d/rpcd restart && /etc/init.d/aether restart'
 ```
 
 ## استفاده همزمان با Passwall 2 (پروکسی کل شبکه)
@@ -217,8 +218,8 @@ wget -qO /tmp/aether-install.sh https://raw.githubusercontent.com/moein8668-git/
   مخفی می‌شوند.
 - Tor (بسته‌های Tor در هسته v2): کنترل‌ها بر اساس نسخه هسته نشان داده می‌شوند،
   اما خود بسته هسته نیز باید Tor را داشته باشد. اگر `:1820` گوش می‌دهد ولی Tor
-  وصل نمی‌شود، در `logread -e aether` دنبال خطای permission بگردید؛ سرویس در
-  شروع، مالکیت و modeهای `/` و `/etc` را ترمیم می‌کند. با `aether-ctl check-tor`
+  وصل نمی‌شود، گزارش `logread -e aether` را بررسی کنید. سرویس فقط دربارهٔ مجوزهای
+  نامناسب `/` و `/etc` هشدار می‌دهد. با `aether-ctl check-tor`
   بررسی کنید (خروجی موفق: `Tor: true IP: …`).
 - حالت فرمان دستی همه گزینه‌های UCI، از جمله Tor، را دور می‌زند. می‌توانید کل
   فرمان یا آرگومان‌های مستقل را paste کنید؛ `/usr/bin/aether(-run)` ابتدای فرمان

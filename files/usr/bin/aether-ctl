@@ -21,93 +21,6 @@ log_key()   { printf "  ${CYAN}%-20s${RESET} %s\n" "$1:" "$2"; }
 uci_get() { $UCI get "$CFG.$1" 2>/dev/null; }
 uci_set() { $UCI set "$CFG.$1=$2"; }
 
-core_version() {
-	$PROG --version 2>/dev/null | awk 'NR == 1 {
-		for (i = 1; i <= NF; i++) {
-			version = $i
-			sub(/^v/, "", version)
-			if (version ~ /^[0-9]+\.[0-9]+\.[0-9]+/) {
-				print version
-				exit
-			}
-		}
-	}'
-}
-
-core_supports_v16() {
-	local version="$1" major minor rest
-	major="${version%%.*}"
-	rest="${version#*.}"
-	minor="${rest%%.*}"
-	[ "$major" -gt 1 ] 2>/dev/null ||
-		{ [ "$major" -eq 1 ] 2>/dev/null && [ "$minor" -ge 6 ] 2>/dev/null; }
-}
-
-core_supports_v17() {
-	local version="$1" major minor rest
-	major="${version%%.*}"
-	rest="${version#*.}"
-	minor="${rest%%.*}"
-	[ "$major" -gt 1 ] 2>/dev/null ||
-		{ [ "$major" -eq 1 ] 2>/dev/null && [ "$minor" -ge 7 ] 2>/dev/null; }
-}
-
-core_supports_v18() {
-	local version="$1" major minor rest
-	major="${version%%.*}"
-	rest="${version#*.}"
-	minor="${rest%%.*}"
-	[ "$major" -gt 1 ] 2>/dev/null ||
-		{ [ "$major" -eq 1 ] 2>/dev/null && [ "$minor" -ge 8 ] 2>/dev/null; }
-}
-
-core_supports_v19() {
-	local version="$1" major minor rest
-	major="${version%%.*}"
-	rest="${version#*.}"
-	minor="${rest%%.*}"
-	[ "$major" -gt 1 ] 2>/dev/null ||
-		{ [ "$major" -eq 1 ] 2>/dev/null && [ "$minor" -ge 9 ] 2>/dev/null; }
-}
-
-core_supports_v20() {
-	local version="$1" major
-	major="${version%%.*}"
-	[ "$major" -ge 2 ] 2>/dev/null
-}
-
-# v2.1 adds exit-location policy, Psiphon, Tor relays/HTTP, and --stats.
-core_supports_v21() {
-	local version="$1" major minor rest
-	major="${version%%.*}"
-	rest="${version#*.}"
-	minor="${rest%%.*}"
-	[ "$major" -gt 2 ] 2>/dev/null ||
-		{ [ "$major" -eq 2 ] 2>/dev/null && [ "$minor" -ge 1 ] 2>/dev/null; }
-}
-
-# v2.3 splits gool into modern (WireGuard inside MASQUE, --gool) and classic
-# (--gool-classic) and adds --gool-peer, --register, --tls-verify, --ech-dns.
-core_supports_v23() {
-	local version="$1" major minor rest
-	major="${version%%.*}"
-	rest="${version#*.}"
-	minor="${rest%%.*}"
-	[ "$major" -gt 2 ] 2>/dev/null ||
-		{ [ "$major" -eq 2 ] 2>/dev/null && [ "$minor" -ge 3 ] 2>/dev/null; }
-}
-
-# v2.4 adds --masque-sni, --api-address/--api-host/--api-sni and the TLS
-# fingerprint options, holds listeners from the start and refuses a bad --upstream.
-core_supports_v24() {
-	local version="$1" major minor rest
-	major="${version%%.*}"
-	rest="${version#*.}"
-	minor="${rest%%.*}"
-	[ "$major" -gt 2 ] 2>/dev/null ||
-		{ [ "$major" -eq 2 ] 2>/dev/null && [ "$minor" -ge 4 ] 2>/dev/null; }
-}
-
 # Pure capability rule, so it can be unit-tested without a core or UCI:
 # reverse Tor/Psiphon needs a carrier that speaks TCP. The core refuses only
 # --wg and --gool-classic (see "aether --help": "... refuses --wg and
@@ -137,69 +50,7 @@ reverse_protocol_ok() {
 TLS_VALUE_KEYS="tls_ciphers tls13_ciphers tls_groups tls_key_shares tls_sigalgs tls_cert_compression tls_alps tls_trust_anchors tls_server_padding"
 TLS_SWITCH_KEYS="disable_grease enable_grease_sigalgs enable_ech_grease disable_ocsp_stapling disable_sct disable_session_ticket disable_extension_permutation"
 
-# Same rules as the init script: [scheme://][user:pass@]host:port, port 1-65535,
-# schemes socks5/socks5h/http (https only without credentials).
-valid_upstream() {
-	local url="$1" scheme="" rest hostport host port
-	[ -n "$url" ] || return 1
-	case "$url" in
-		*://*)
-			scheme="${url%%://*}"
-			rest="${url#*://}"
-			;;
-		*) rest="$url" ;;
-	esac
-	case "$scheme" in
-		''|socks5|socks5h|http) ;;
-		https)
-			case "$rest" in *@*) return 1 ;; esac ;;
-		*) return 1 ;;
-	esac
-	rest="${rest%%/*}"
-	hostport="${rest##*@}"
-	[ -n "$hostport" ] || return 1
-	case "$hostport" in
-		'['*']:'*)
-			host="${hostport%%]:*}"
-			host="${host#[}"
-			port="${hostport##*]:}"
-			;;
-		'['*) return 1 ;;
-		*:*)
-			host="${hostport%:*}"
-			port="${hostport##*:}"
-			case "$host" in *:*) return 1 ;; esac
-			;;
-		*) return 1 ;;
-	esac
-	[ -n "$host" ] || return 1
-	case "$port" in ''|*[!0-9]*) return 1 ;; esac
-	[ "$port" -ge 1 ] 2>/dev/null && [ "$port" -le 65535 ] 2>/dev/null
-}
-
-# A DNS name (labels of letters, digits and hyphens separated by dots).
-# Rejects IPv4 literals, which --masque-sni refuses.
-valid_domain() {
-	local d="$1" label rest
-	[ -n "$d" ] || return 1
-	case "$d" in
-		*[!A-Za-z0-9.-]*|.*|*.|*..*|-*|*-.*|*.-*) return 1 ;;
-		*.*) ;;
-		*) return 1 ;;
-	esac
-	# An all-numeric dotted string is an IPv4 address, not a name.
-	case "$d" in
-		*[A-Za-z]*) ;;
-		*) return 1 ;;
-	esac
-	rest="$d."
-	while [ -n "$rest" ]; do
-		label="${rest%%.*}"
-		rest="${rest#*.}"
-		[ -n "$label" ] && [ "${#label}" -le 63 ] || return 1
-	done
-	[ "${#d}" -le 253 ]
-}
+. /usr/share/aether/validate.sh
 
 # ip:port, [ipv6]:port, or host:port with port 1-65535.
 valid_hostport() {
@@ -226,23 +77,6 @@ valid_api_address() {
 		*:*) valid_hostport "$v" ;;
 		*) return 0 ;;
 	esac
-}
-
-# Automatic performance profile from total RAM:
-# <256MB -> low, 256MB-768MB -> medium, >768MB -> high
-select_perf_profile() {
-	local total_kb
-	total_kb="$(awk '/^MemTotal/ {print $2}' /proc/meminfo 2>/dev/null)"
-	case "$total_kb" in
-		''|*[!0-9]*) echo "low"; return ;;
-	esac
-	if [ "$total_kb" -lt 262144 ]; then
-		echo "low"
-	elif [ "$total_kb" -lt 786432 ]; then
-		echo "medium"
-	else
-		echo "high"
-	fi
 }
 
 # Mask credentials embedded in an upstream proxy URL:
@@ -289,26 +123,20 @@ wait_running() {
 	is_running
 }
 
-# Core v2.4 holds the SOCKS5 listener from process start and queues clients
-# until the tunnel validates, so an open port proves nothing. Readiness is the
-# "socks5 server listening on <bind>" log line after the newest "Starting
-# Aether core" line. Prints stopped | starting | ready | unknown (unknown: log
-# rotated away, or manual command mode where the bind is not in UCI).
+# A listener can queue clients before the final hop is ready.
 tunnel_state() {
-	local logs start_n total port
-	is_running || { echo stopped; return; }
-	[ "$(uci_get command_mode)" = "manual" ] && { echo unknown; return; }
-	port="$(uci_get socks_listen)"
-	port="${port##*:}"
-	[ -n "$port" ] || port=1819
-	logs="$(logread -e aether 2>/dev/null)"
-	start_n="$(printf '%s\n' "$logs" | grep -n 'Starting Aether core' | tail -n 1 | cut -d: -f1)"
-	[ -n "$start_n" ] || { echo unknown; return; }
-	if printf '%s\n' "$logs" | tail -n "+$start_n" | grep -q "socks5 server listening on [^ ]*:$port\$"; then
-		echo ready
-	else
-		echo starting
-	fi
+	local pid protocol exit_loc
+	pid="$(service_pid)"
+	[ -n "$pid" ] || { echo stopped; return; }
+	protocol="$(warp_protocol)"
+	[ -n "$protocol" ] || { echo unknown; return; }
+	exit_loc="$(uci_get exit_loc)"
+	case "$(warp_event "$pid")" in
+		ready:*) echo ready ;;
+		registering:*) echo registering ;;
+		starting:*) echo starting ;;
+		*) echo unknown ;;
+	esac
 }
 
 do_start() {
@@ -357,11 +185,7 @@ do_register() {
 	cfg="$(uci_get config_path)"
 	[ -n "$cfg" ] || cfg=/etc/aether/aether.toml
 	mkdir -p "$(dirname "$cfg")" 2>/dev/null
-	# A 0-byte or corrupt stub makes the core fail with "device_id missing";
-	# a missing file is provisioned cleanly.
-	for v in "$cfg" "$(dirname "$cfg")"/*.toml; do
-		[ -f "$v" ] && ! [ -s "$v" ] && rm -f "$v"
-	done
+	remove_empty_identities "$cfg" || return 1
 	set -- --register "$which" --config "$cfg"
 	if core_supports_v24 "$ver"; then
 		v="$(uci_get api_address)"; [ -n "$v" ] && set -- "$@" --api-address "$v"
@@ -409,7 +233,9 @@ do_status() {
 		log_key "State" "running"
 		log_key "PID" "$(service_pid)"
 		case "$(tunnel_state)" in
-			ready) log_key "Tunnel" "ready" ;;
+			ready) log_key "Tunnel" "ready (core report; use check-ip to verify traffic)" ;;
+			registering) log_key "Tunnel" "registering" ;;
+			unknown) log_key "Tunnel" "unknown" ;;
 			starting) log_key "Tunnel" "starting (scanning/validating; SOCKS5 queues clients until ready)" ;;
 		esac
 	else
@@ -623,6 +449,12 @@ do_show() {
 	fi
 	if [ "$supports_v24" -eq 1 ]; then
 		[ -n "$masque_sni" ] && log_key "MASQUE SNI" "$masque_sni"
+		if core_supports_v25 "$installed_version"; then
+			local via="$(uci_get handshake_via)" opener="$(uci_get opener)" nat64="$(uci_get nat64)"
+			[ -n "$via" ] && log_key "Handshake via" "$(redact_url "$via")"
+			[ -n "$opener" ] && log_key "HTTP/3 opener" "$opener"
+			[ -n "$nat64" ] && log_key "gool NAT64" "$nat64"
+		fi
 		[ -n "$api_address" ] && log_key "API Address" "$api_address"
 		[ -n "$api_host" ] && log_key "API Host" "$api_host"
 		[ -n "$api_sni" ] && log_key "API SNI" "$api_sni"
@@ -688,28 +520,9 @@ do_show() {
 		log_key "Gateway Proxy" "$([ "$gateway" = "1" ] && echo "on" || echo "off")"
 	fi
 	log_key "Data Watchdog" "$([ "$watchdog_enabled" = "0" ] && echo "off" || echo "on")"
-}
-
-# In manual command mode the running listener addresses come from
-# custom_command, not from UCI. manual_opt prints the value of a flag
-# (space or = form) found in custom_command, or nothing.
-manual_opt() {
-	local args flag w prev val
-	args="$1"
-	flag="$2"
-	prev=""
-	val=""
-	for w in $args; do
-		if [ -n "$prev" ]; then
-			val="$w"
-			break
-		fi
-		case "$w" in
-			"$flag") prev=1 ;;
-			"$flag="*) val="${w#*=}" ;;
-		esac
-	done
-	echo "$val"
+	if [ "$watchdog_enabled" != 0 ]; then
+		log_key "Wait for WARP" "$([ "$(uci_get watchdog_wait_ready)" = 0 ] && echo off || echo on)"
+	fi
 }
 
 # Prints 1 when custom_command carries any Tor flag, else 0.
@@ -1200,6 +1013,55 @@ do_check_psiphon() {
 	return 1
 }
 
+# Keep the private URL and its UCI marker together across failed writes.
+save_handshake() (
+	local value="$1" dir pending
+	pending="$($UCI changes aether)" || return 1
+	[ -z "$pending" ] || { log_err "Apply or discard pending Aether changes first"; return 1; }
+	dir="$(mktemp -d "${HANDSHAKE_FILE%/*}/.helper.XXXXXX")" || return 1
+	trap 'rm -rf "$dir"' EXIT
+	trap 'exit 1' HUP INT TERM
+	case "$value" in
+		*@*)
+			umask 077
+			printf '%s\n' "$value" > "$dir/new" || return 1
+			[ ! -L "$HANDSHAKE_FILE" ] || return 1
+			if [ -e "$HANDSHAKE_FILE" ]; then
+				[ -f "$HANDSHAKE_FILE" ] && ln "$HANDSHAKE_FILE" "$dir/old" || return 1
+			fi
+			value=private ;;
+	esac
+	$UCI -t "$dir" set "$CFG.handshake_via=$value" || return 1
+	if [ -f "$dir/new" ]; then
+		mv -f "$dir/new" "$HANDSHAKE_FILE" || return 1
+	fi
+	if ! $UCI -t "$dir" commit aether; then
+		if [ -f "$dir/old" ]; then
+			mv -f "$dir/old" "$HANDSHAKE_FILE" || { trap - EXIT; log_err "Recover previous helper from $dir/old"; }
+		elif [ "$value" = private ] && [ "$1" != private ]; then
+			rm -f "$HANDSHAKE_FILE"
+		fi
+		return 1
+	fi
+	[ "$value" = private ] || rm -f "$HANDSHAKE_FILE"
+)
+
+# LuCI can clear the option without going through do_set. Never remove a
+# private URL while a change is pending or a configuration read fails.
+cleanup_handshake() {
+	local pending section
+	[ -f "$HANDSHAKE_FILE" ] || return 0
+	pending="$($UCI changes aether)" || return 1
+	[ -z "$pending" ] || return 0
+	section="$($UCI -q show "$CFG")" || return 1
+	if printf '%s\n' "$section" | grep -q '^aether\.main\.handshake_via='; then
+		local via
+		via="$(uci_get handshake_via)" || return 1
+		[ "$via" != private ] || return 0
+	fi
+	rm -f "$HANDSHAKE_FILE"
+}
+
 do_set() {
 	local key="$1"
 	local value="$2"
@@ -1236,6 +1098,8 @@ do_set() {
 		echo "  access_token        existing Zero Trust token (redacted in output)"
 		echo "  gateway             0/1"
 		echo "  watchdog_enabled    0/1"
+		echo "  watchdog_wait_ready 0/1 (default 1: start grace after WARP connects)"
+		echo "  watchdog_startup_grace seconds before counting failures"
 		echo "  watchdog_interval   seconds"
 		echo "  watchdog_failures   failures before recovery"
 		echo "  perf_profile        low/medium/high (v1.8+; or use auto-perf)"
@@ -1267,7 +1131,10 @@ do_set() {
 		echo "  gool_peer           ip:port modern gool MASQUE hop (v2.3+; 'auto' clears)"
 		echo "  tls_verify          1/0 gateway certificate pinning (v2.3+; 0 disables, auto = default)"
 		echo "  ech_dns|ech_domain  ECH resolver (udp://, tcp:// or https:// URL) / domain (v2.3+; 'auto' clears)"
-		echo "  masque_sni          MASQUE TLS SNI name (v2.4+; 'auto' clears)"
+		echo "  masque_sni          DNS name (v2.4+) or comma list (v2.5+); auto clears"
+		echo "  handshake_via       v2.5+ HTTP/3 region or socks5:// or http:// URL; auto clears"
+		echo "  opener              v2.5+ auto, stun, quic-v2 or off"
+		echo "  nat64               v2.5+ modern gool: auto, off, NL,GB,FI,US or IPv6 /96 list"
 		echo "  api_address         WARP API ip[:port] or name (v2.4+; 'auto' clears)"
 		echo "  api_host|api_sni    WARP API Host header / TLS SNI (v2.4+; 'auto' clears)"
 		echo "  tls_ciphers ...     TLS fingerprint tuning (v2.4+; see CLIENT-GUIDE)"
@@ -1379,11 +1246,22 @@ do_set() {
 				auto) value="" ;;
 				*) valid_hostport "$value" || { log_err "Invalid gool_peer: $value (use ip:port or auto)"; return 1; } ;;
 			esac ;;
-		masque_sni)
-			case "$value" in
-				auto) value="" ;;
-				*) valid_domain "$value" || { log_err "Invalid masque_sni: $value (use a DNS name, not an IP; auto clears)"; return 1; } ;;
-			esac ;;
+		socks_listen)
+			valid_listener "$value" || { log_err "Invalid socks_listen: use IP:port or [IPv6]:port"; return 1; } ;;
+		handshake_via|nat64|opener|masque_sni)
+			if ! core_supports_v25 "$installed_version"; then
+				[ "$key" = masque_sni ] && core_supports_v24 "$installed_version" &&
+					{ [ "$value" = auto ] || valid_domain "$value"; } || {
+					log_err "$key with this value requires Aether core v2.5.0 or newer"
+					return 1
+				}
+			fi
+			if [ "$value" = auto ]; then
+				value=""
+			elif ! valid_v25_option "$key" "$value"; then
+				log_err "Invalid $key (see aether-ctl set)"
+				return 1
+			fi ;;
 		api_address)
 			case "$value" in
 				auto) value="" ;;
@@ -1478,7 +1356,7 @@ do_set() {
 				ipv4|ipv6|both) ;;
 				*) log_err "Invalid ip_version: $value (use ipv4/ipv6/both)"; return 1 ;;
 			esac ;;
-		http2_mode|fragment_tls|quick_reconnect|no_data_check|no_profile_retry|gateway|watchdog_enabled|quic_v2|stats)
+		http2_mode|fragment_tls|quick_reconnect|no_data_check|no_profile_retry|gateway|watchdog_enabled|watchdog_wait_ready|quic_v2|stats)
 			case "$value" in
 				0|1|on|off|yes|no)
 					case "$value" in
@@ -1611,6 +1489,10 @@ do_set() {
 		command_mode)
 			case "$value" in generated|manual) ;; *) log_err "Invalid command_mode: use generated/manual"; return 1 ;; esac ;;
 		custom_command)
+			if core_supports_v25 "$installed_version" && ! valid_manual_transport "$value"; then
+				log_err "Check manual --bind or use generated mode for an authenticated handshake proxy"
+				return 1
+			fi
 			case "$value" in auto) value="" ;; esac ;;
 		keepalive|reconnect_secs|validate_secs|startup_secs|watchdog_interval|watchdog_failures|watchdog_startup_grace|watchdog_cooldown|exit_loc_secs|stats_secs)
 			case "$value" in
@@ -1627,15 +1509,19 @@ do_set() {
 						return 1
 					} ;;
 			esac ;;
-		socks_listen|http_proxy|obfuscation_profile|h2_peer|fragment_size|fragment_delay|peer|log_level|team|access_id|access_secret|access_token) ;;
+		http_proxy|obfuscation_profile|h2_peer|fragment_size|fragment_delay|peer|log_level|team|access_id|access_secret|access_token) ;;
 		*)
 			log_err "Unknown configuration option: $key"
 			return 1
 			;;
 	esac
 
-	uci_set "$key" "$value"
-	$UCI commit aether
+	if [ "$key" = handshake_via ]; then
+		save_handshake "$value" || return 1
+		case "$value" in *@*) value=private ;; esac
+	else
+		uci_set "$key" "$value" && $UCI commit aether || return 1
+	fi
 	if [ "$key" = "enabled" ]; then
 		if [ "$value" = "1" ]; then
 			/etc/init.d/aether enable
@@ -1643,9 +1529,9 @@ do_set() {
 			/etc/init.d/aether disable
 		fi
 	fi
-	if [ "$key" = "access_secret" ] || [ "$key" = "access_token" ]; then
+	if [ "$key" = "access_secret" ] || [ "$key" = "access_token" ] || [ "$key" = custom_command ]; then
 		log_info "Set $key = (redacted)"
-	elif [ "$key" = "upstream_proxy" ]; then
+	elif [ "$key" = "upstream_proxy" ] || [ "$key" = handshake_via ]; then
 		log_info "Set $key = $(redact_url "$value")"
 	elif [ "$key" = "exit_loc" ] && [ "$value" = "off" ]; then
 		log_info "Set exit_loc = off (exit-location policy disabled)"
@@ -1713,37 +1599,55 @@ do_change_version() {
 		log_err "Unsupported core version: $target (v1.5.0 or newer is required)"
 		return 1
 	fi
-	do_update --version "$target" "$@"
+	do_update --client main --version "$target" "$@"
 }
 
-do_update() {
+valid_update_args() {
+	local version="" client=""
+	while [ "$#" -gt 0 ]; do
+		case "$1" in
+			--start|--accept-warp-wireguard|--force-config|--no-curl|--non-interactive) ;;
+			--client|--client=*)
+				[ -z "$client" ] || return 1
+				if [ "$1" = --client ]; then
+					shift
+					client="${1:-}"
+				else
+					client="${1#*=}"
+				fi
+				case "$client" in
+					main) ;;
+					''|*[!vV0-9.]*) return 1 ;;
+					*) printf '%s\n' "$client" | grep -Eq '^[vV]?[0-9]+\.[0-9]+(\.[0-9]+)?$' || return 1 ;;
+				esac ;;
+			--check) ;;
+			--version|--version=*)
+				[ -z "$version" ] || return 1
+				if [ "$1" = --version ]; then
+					shift
+					version="${1:-}"
+				else
+					version="${1#*=}"
+				fi
+				case "$version" in ''|*[!v0-9.]*) return 1 ;; esac
+				printf '%s\n' "$version" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' || return 1 ;;
+			*) return 1 ;;
+		esac
+		shift
+	done
+	return 0
+}
+
+do_update() (
 	local raw_base="https://raw.githubusercontent.com/moein8668-git/aether-openwrt-client/main"
-	local tmpdir updater arg update_args
+	local tmpdir updater
 
 	if [ "$(id -u)" -ne 0 ]; then
 		log_err "Run update as root."
 		return 1
 	fi
 
-	update_args="$*"
-	while [ "$#" -gt 0 ]; do
-		arg="$1"
-		case "$arg" in
-			--start|--force-config|--no-curl|--non-interactive|--version=*) ;;
-			--version)
-				shift
-				[ -n "${1:-}" ] || {
-					log_err "--version requires a release tag"
-					return 1
-				}
-				;;
-			*)
-				log_err "Unsupported update option: $arg"
-				return 1
-				;;
-		esac
-		shift
-	done
+	valid_update_args "$@" || { log_err "Invalid update options. Use --client main|TAG and --version vX.Y.Z"; return 1; }
 
 	command -v wget >/dev/null 2>&1 || {
 		log_err "wget is required to update"
@@ -1754,21 +1658,18 @@ do_update() {
 		return 1
 	}
 	trap 'rm -rf "$tmpdir"' EXIT HUP INT TERM
-	updater="$tmpdir/update.sh"
-	log_info "Downloading current updater..."
-	wget -4 -T 30 -O "$updater" "$raw_base/update.sh" || {
+	updater="$tmpdir/setup.sh"
+	log_info "Downloading client setup..."
+	wget -4 -T 30 -O "$updater" "$raw_base/setup.sh" || {
 		log_err "Failed to download updater"
 		return 1
 	}
-	[ -s "$updater" ] && grep -q 'Aether OpenWrt Client' "$updater" || {
+	grep -q '^# Aether OpenWrt Client setup' "$updater" && sh -n "$updater" || {
 		log_err "Downloaded updater is empty or invalid"
 		return 1
 	}
-	chmod 700 "$updater" || return 1
-	# Arguments are checked above; intentional splitting preserves their shape.
-	# shellcheck disable=SC2086
-	"$updater" $update_args
-}
+	sh "$updater" "$@"
+)
 
 do_log() {
 	local lines="${1:-50}"
@@ -1906,6 +1807,22 @@ do_passwall_status() {
 	return 0
 }
 
+# Keep our pending writes separate from edits made by LuCI or the operator.
+pw_apply() (
+	local dir pending setting
+	pending="$($UCI changes "$PW_CFG")" || { log_err "Cannot read Passwall2 changes"; return 1; }
+	[ -z "$pending" ] || { log_err "Apply or discard pending Passwall2 changes first"; return 1; }
+	dir="$(mktemp -d /tmp/aether-pw.XXXXXX)" || return 1
+	trap 'rm -rf "$dir"' EXIT
+	for setting in "$@"; do
+		$UCI -t "$dir" set "$PW_CFG.$setting" || {
+			log_err "Could not set Passwall2 ${setting%%=*}"
+			return 1
+		}
+	done
+	$UCI -t "$dir" commit "$PW_CFG" || { log_err "Could not commit Passwall2 changes"; return 1; }
+)
+
 do_passwall_localhost() {
 	local value="$1"
 	case "$value" in
@@ -1922,9 +1839,7 @@ do_passwall_localhost() {
 	fi
 	local pw_enabled
 	pw_enabled="$(pw_global_get enabled)"
-	# Never quote the value in "uci set key=value".
-	$UCI set "${PW_CFG}.@global[0].localhost_proxy=$value"
-	$UCI commit "$PW_CFG"
+	pw_apply "@global[0].localhost_proxy=$value" || return 1
 	if [ "$value" = "1" ]; then
 		log_info "Passwall2 localhost_proxy set to 1"
 	else
@@ -1971,19 +1886,9 @@ do_passwall_add_node() {
 		return 1
 	done
 
-	# Never quote values in "uci set key=value"; all values below are fixed
-	# tokens without spaces so quoting is unnecessary.
-	$UCI set "${PW_CFG}.${sec}=nodes"
-	$UCI set "${PW_CFG}.${sec}.remarks=aether"
-	$UCI set "${PW_CFG}.${sec}.type=Xray"
-	$UCI set "${PW_CFG}.${sec}.protocol=socks"
-	$UCI set "${PW_CFG}.${sec}.address=${PW_AE_HOST}"
-	$UCI set "${PW_CFG}.${sec}.port=${PW_AE_PORT}"
-	$UCI set "${PW_CFG}.${sec}.tls=0"
-	$UCI set "${PW_CFG}.${sec}.transport=raw"
-	$UCI set "${PW_CFG}.${sec}.tcp_fast_open=0"
-	$UCI set "${PW_CFG}.${sec}.tcpMptcp=0"
-	$UCI commit "$PW_CFG"
+	pw_apply "$sec=nodes" "$sec.remarks=aether" "$sec.type=Xray" "$sec.protocol=socks" \
+		"$sec.address=$PW_AE_HOST" "$sec.port=$PW_AE_PORT" "$sec.tls=0" \
+		"$sec.transport=raw" "$sec.tcp_fast_open=0" "$sec.tcpMptcp=0" || return 1
 	log_info "Created Passwall2 node '$sec' -> socks ${PW_AE_HOST}:${PW_AE_PORT}"
 	log_warn "Select '$sec' in Passwall2 (node or shunt rules) to route traffic through Aether"
 }
@@ -2016,6 +1921,7 @@ case "${1:-}" in
 	register) do_register "$2" ;;
 	show)     do_show ;;
 	set)      do_set "$2" "$3" ;;
+	cleanup-handshake) cleanup_handshake ;;
 	test)     do_test "$2" ;;
 	check-ip|ip) do_check_ip ;;
 	check-tor|tor-ip) do_check_tor ;;
@@ -2048,7 +1954,7 @@ case "${1:-}" in
 		echo "  passwall <cmd>  Passwall2 bridge: status | localhost on|off | add-node"
 		echo "  version [change <tag> [opts]]  Show or change the Aether core version"
 		echo "  change-version <tag> [opts]     Install a core version (v1.5.0+)"
-		echo "  update [opts]                   Download current updater and reinstall"
+		echo "  update [--client main|TAG] [--version vX.Y.Z] [--check] [opts]"
 		echo "  auto-perf                       Auto-detect router RAM and set recommended perf_profile"
 		echo ""
 		echo "Examples:"
@@ -2070,6 +1976,6 @@ case "${1:-}" in
 		echo "  aether-ctl set enabled no"
 		echo "  aether-ctl auto-perf"
 		echo "  aether-ctl change-version v1.5.0 --start"
-		echo "  aether-ctl update --version v1.6.0 --start"
+		echo "  aether-ctl update --client v0.10.0 --version v2.4.0 --start"
 		;;
 esac

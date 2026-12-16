@@ -4,7 +4,7 @@
 UCI=/sbin/uci
 TAG=aether-watchdog
 
-get_config() {
+uci_get() {
 	$UCI -q get "aether.main.$1" 2>/dev/null
 }
 
@@ -17,43 +17,21 @@ core_pid() {
 		jsonfilter -e '@.aether.instances.core.pid' 2>/dev/null
 }
 
-# Prints the value of a flag (space or "=" form) found in a manual command line,
-# or nothing. Same helper as /usr/bin/aether-ctl: in manual command mode the
-# running listener comes from custom_command, never from UCI.
-manual_opt() {
-	local args flag w prev val
-	args="$1"
-	flag="$2"
-	prev=""
-	val=""
-	for w in $args; do
-		if [ -n "$prev" ]; then
-			val="$w"
-			break
-		fi
-		case "$w" in
-			"$flag") prev=1 ;;
-			"$flag="*) val="${w#*=}" ;;
-		esac
-	done
-	echo "$val"
-}
-
 # The SOCKS5 address to probe, or nothing when it cannot be known. Manual command
 # mode bypasses every UCI option, so socks_listen there is a different port than
 # the core really listens on; probing it would kill a healthy tunnel.
 local_socks_address() {
 	local listen host port mode custom
-	mode="$(get_config command_mode)"
+	mode="$(uci_get command_mode)"
 	if [ "$mode" = "manual" ]; then
-		custom="$(get_config custom_command)"
+		custom="$(uci_get custom_command)"
 		listen="$(manual_opt "$custom" --bind)"
 		[ -n "$listen" ] || listen="$(manual_opt "$custom" --socks)"
 		# Unknown listener: report nothing so the caller disables itself
 		# instead of probing a port the core never opened.
 		[ -n "$listen" ] || { echo ""; return 0; }
 	else
-		listen="$(get_config socks_listen)"
+		listen="$(uci_get socks_listen)"
 	fi
 	[ -n "$listen" ] || listen="0.0.0.0:1819"
 	host="${listen%:*}"
@@ -64,6 +42,8 @@ local_socks_address() {
 	esac
 	echo "${host}:${port}"
 }
+
+. /usr/share/aether/validate.sh
 
 probe_data_plane() {
 	local socks="$1" result
@@ -77,21 +57,29 @@ probe_data_plane() {
 	esac
 }
 
+clear_connection_cache() {
+	local config_path cache
+	if [ "$(uci_get command_mode)" = manual ]; then
+		config_path="$(manual_opt "$(uci_get custom_command)" --config)"
+	else
+		config_path="$(uci_get config_path)"
+		[ -n "$config_path" ] || config_path=/etc/aether/aether.toml
+	fi
+	case "$config_path" in /*.toml) ;; *) return 0 ;; esac
+	for cache in "$(identity_sibling "$config_path" lastconn)" "$(identity_sibling "$config_path" masque-lastconn)"; do
+		[ -f "$cache" ] && [ ! -L "$cache" ] || continue
+		rm -f "$cache" && log "removed stale last-connection cache: $cache"
+	done
+}
+
 recover_core() {
-	local pid="$1" wait_count=0 config_path config_dir cache
+	local pid="$1" wait_count=0
 	[ -n "$pid" ] || {
 		log "core process is absent; procd will handle recovery"
 		return
 	}
 
-	config_path="$(get_config config_path)"
-	[ -n "$config_path" ] || config_path=/etc/aether/aether.toml
-	config_dir="${config_path%/*}"
-	for cache in "$config_dir"/*-lastconn.toml; do
-		[ -f "$cache" ] || continue
-		rm -f "$cache" &&
-			log "removed stale last-connection cache: $cache"
-	done
+	clear_connection_cache
 
 	log "data plane failed repeatedly; terminating core pid=$pid for clean procd recovery"
 	kill -TERM "$pid" 2>/dev/null || return
@@ -101,7 +89,7 @@ recover_core() {
 	done
 	if kill -0 "$pid" 2>/dev/null; then
 		log "core did not exit after 10 seconds; forcing termination"
-		kill -KILL "$pid" 2>/dev/null
+		[ "$(core_pid)" = "$pid" ] && kill -KILL "$pid" 2>/dev/null
 	fi
 }
 
@@ -114,61 +102,128 @@ command -v jsonfilter >/dev/null 2>&1 || {
 	exit 0
 }
 
-interval="$(get_config watchdog_interval)"
-failures_required="$(get_config watchdog_failures)"
-startup_grace="$(get_config watchdog_startup_grace)"
-cooldown="$(get_config watchdog_cooldown)"
+# procd may keep this watchdog alive when it replaces the core.
+load_watchdog_settings() {
+	interval="$(uci_get watchdog_interval)"
+	failures_required="$(uci_get watchdog_failures)"
+	startup_grace="$(uci_get watchdog_startup_grace)"
+	cooldown="$(uci_get watchdog_cooldown)"
 
-case "$interval" in ''|*[!0-9]*) interval=60 ;; esac
-case "$failures_required" in ''|*[!0-9]*) failures_required=3 ;; esac
-case "$startup_grace" in ''|*[!0-9]*) startup_grace=120 ;; esac
-case "$cooldown" in ''|*[!0-9]*) cooldown=300 ;; esac
+	case "$interval" in ''|*[!0-9]*) interval=60 ;; esac
+	case "$failures_required" in ''|*[!0-9]*) failures_required=3 ;; esac
+	case "$startup_grace" in ''|*[!0-9]*) startup_grace=120 ;; esac
+	case "$cooldown" in ''|*[!0-9]*) cooldown=300 ;; esac
 
-# Exit-location hunting keeps SOCKS closed until a wanted country answers, so a
-# 120s grace can kill a still-legal scan. Only a real country spec earns the
-# longer grace: a missing option, an empty value, "off" and "auto" all mean the
-# policy is disabled (init.d and aether-ctl store the literal token off).
-exit_loc="$(get_config exit_loc)"
-case "$exit_loc" in
-	''|off|auto) ;;
-	*)
-		[ "$startup_grace" -lt 180 ] 2>/dev/null && startup_grace=180
-		;;
-esac
+	exit_loc="$(uci_get exit_loc)"
+	protocol=""
+	if [ "$(uci_get watchdog_wait_ready)" != 0 ]; then
+		protocol="$(warp_protocol)"
+		log_level="$(uci_get log_level)"
+	fi
+	# Legacy timers include the exit-location hunt. Connection-based timers start after it.
+	if [ -z "$protocol" ]; then
+		case "$exit_loc" in
+			''|off|auto) ;;
+			*) [ "$startup_grace" -lt 180 ] 2>/dev/null && startup_grace=180 ;;
+		esac
+	fi
 
-socks="$(local_socks_address)"
-if [ -z "$socks" ]; then
-	# Manual mode with no --bind/--socks: the real listener is unknown, so
-	# probing would be guesswork. Stay out of the way instead of killing a
-	# healthy tunnel. Idle instead of exiting: procd restarts a child that
-	# exits, which would log this line every few seconds.
-	log "manual command mode without --bind/--socks; data-plane watchdog idle"
-	while true; do sleep 3600; done
-fi
+	socks="$(local_socks_address)"
+}
+
 last_pid=""
 failures=0
-
-log "started (socks=$socks interval=${interval}s failures=$failures_required)"
-
 while true; do
 	pid="$(core_pid)"
 	if [ -z "$pid" ]; then
+		last_pid=""
 		failures=0
-		sleep "$interval"
+		sleep 5
 		continue
 	fi
 
 	if [ "$pid" != "$last_pid" ]; then
+		load_watchdog_settings
 		last_pid="$pid"
 		failures=0
-		log "observed core pid=$pid; allowing ${startup_grace}s startup grace"
-		sleep "$startup_grace"
+		armed=0
+		session=""
+		waited=0
+		if [ -z "$socks" ]; then
+			log "manual command mode without --bind/--socks; data-plane watchdog idle"
+			while [ "$(core_pid)" = "$pid" ]; do sleep 5; done
+			continue
+		fi
+		log "monitoring pid=$pid (socks=$socks interval=${interval}s failures=$failures_required)"
+		if [ -z "$protocol" ]; then
+			log "observed core pid=$pid; allowing ${startup_grace}s startup grace"
+			sleep "$startup_grace"
+			continue
+		fi
+		log "waiting for $protocol connection (pid=$pid); failure counting paused"
+	fi
+
+	if [ -n "$protocol" ]; then
+		event="$(warp_event "$pid")"
+		marker="${event#*:}"
+		if [ -n "$marker" ] && [ "$marker" != "$session" ]; then
+			case "$event" in
+				registering:*) log "registration observed (pid=$pid); failure count reset" ;;
+			esac
+			session="$marker"
+			armed=0
+			failures=0
+		fi
+		if [ "$armed" = 0 ]; then
+			case "$event" in
+				ready:*) ;;
+				*)
+					# Keep polling logs, but retries must not postpone traffic checks forever.
+					poll_logs=0
+					case "$event:$log_level" in
+						*:warn|*:error) ;;
+						registering:*)
+							poll_logs=1
+							if [ "$waited" -lt "$interval" ]; then
+								sleep 5
+								waited=$((waited + 5))
+								continue
+							fi ;;
+					esac
+					waited=0
+					if ! probe_data_plane "$socks"; then
+						if [ "$poll_logs" = 1 ]; then
+							sleep 5
+							waited=5
+						else
+							sleep "$interval"
+						fi
+						continue
+					fi
+					[ "$(core_pid)" = "$pid" ] || continue
+					after="$(warp_event "$pid")"
+					[ -z "${after#*:}" ] || [ "${after#*:}" = "$session" ] || continue ;;
+			esac
+			waited=0
+			armed=1
+			log "connected (pid=$pid); allowing ${startup_grace}s grace before counting failures"
+			sleep "$startup_grace"
+			continue
+		fi
 	fi
 
 	if probe_data_plane "$socks"; then
 		[ "$failures" -gt 0 ] && log "data plane recovered after $failures failed probe(s)"
 		failures=0
 	else
+		# curl can take 20 seconds. Never charge a stale probe to a new session.
+		[ "$(core_pid)" = "$pid" ] || continue
+		if [ -n "$protocol" ]; then
+			after="$(warp_event "$pid")"
+			if [ -n "${after#*:}" ] && [ "${after#*:}" != "$session" ]; then
+				continue
+			fi
+		fi
 		failures=$((failures + 1))
 		log "data-plane probe failed ($failures/$failures_required) for core pid=$pid"
 		if [ "$failures" -ge "$failures_required" ]; then

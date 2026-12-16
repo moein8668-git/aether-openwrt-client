@@ -15,6 +15,17 @@ const path = require('path');
 
 const view = path.join(__dirname, '..', 'files', 'www', 'luci-static', 'resources', 'view', 'aether.js');
 const src = fs.readFileSync(view, 'utf8');
+const acl = require('../files/usr/share/rpcd/acl.d/luci-app-aether.json')['luci-app-aether'];
+const assert = require('assert');
+assert(!acl.read.file && !acl.read.ubus.file && !acl.read.ubus.rc);
+assert(acl.write.file['/usr/bin/aether-ctl'].includes('exec'));
+assert(!acl.write.file['/usr/bin/curl']);
+
+const statusFns = src.slice(src.indexOf('function currentCoreLogs'), src.indexOf('function getServiceStatus'));
+const { currentCoreLogs, extractLastFromLogs } = new Function(statusFns + 'return { currentCoreLogs, extractLastFromLogs };')();
+const logs = 'aether-run[22]: exit: first\naether-run[22]: exit: current\naether-run[221]: exit: stale';
+assert.strictEqual(extractLastFromLogs(currentCoreLogs(logs, 22), /exit: (\w+)/), 'current');
+assert.strictEqual(currentCoreLogs(logs, 11), '');
 
 // The aetherCheck* helpers are self-contained (no require, no outer state), so a
 // body-only recompile is enough to exercise them.
@@ -67,6 +78,17 @@ rejects('domain underscore', 'aetherCheckDomain', ['a_b.example.com']);
 rejects('domain space', 'aetherCheckDomain', ['a b.example.com']);
 rejects('domain leading hyphen', 'aetherCheckDomain', ['-a.example.com']);
 rejects('domain trailing dot', 'aetherCheckDomain', ['example.com.']);
+
+rejects('keep credentials out of UCI', 'aetherCheckHandshake', ['socks5://user:secret@localhost:1080']);
+accepts('region', 'aetherCheckHandshake', ['DE']);
+accepts('helper URL', 'aetherCheckHandshake', ['socks5://127.0.0.1:1081']);
+rejects('helper port', 'aetherCheckHandshake', ['http://server:65536']);
+rejects('helper scheme', 'aetherCheckHandshake', ['ftp://server:80']);
+const ipv6 = ip => require('net').isIPv6(ip);
+accepts('NAT64 list', 'aetherCheckNat64', ['NL,GB,64:ff9b::/96', ipv6]);
+rejects('NAT64 length', 'aetherCheckNat64', ['64:ff9b::/64', ipv6]);
+rejects('NAT64 region', 'aetherCheckNat64', ['DE', ipv6]);
+rejects('empty NAT64 entry', 'aetherCheckNat64', ['NL,', ipv6]);
 
 // --- API address --------------------------------------------------------
 accepts('api ipv4', 'aetherCheckApiAddress', ['162.159.198.1']);
