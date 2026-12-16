@@ -58,6 +58,22 @@ During install you will be asked:
 - **Service**: procd integration, auto-start on boot
 - **Architecture**: x86_64, arm64, armv7 (musl static builds)
 
+## Core 2.5 settings in LuCI
+
+Open **Services → Aether** and check the installed core version. These controls require [Aether v2.5.0](https://github.com/CluvexStudio/Aether/releases/tag/v2.5.0) or later. Choose **Generated** under **Command Mode** to use the form settings.
+
+| LuCI control | Purpose and default |
+| --- | --- |
+| MASQUE Options → HTTP/3 Handshake via | Enter a region such as `DE` or an HTTP or SOCKS5 proxy URL for the handshake. Leave blank for a direct connection. |
+| MASQUE Options → HTTP/3 Opener | The default `auto` tries STUN and QUIC v2. Other choices are `stun`, `quic-v2` and `off`. |
+| Basic Settings → gool NAT64 | Modern gool defaults to `auto`. Enter `NL,GB` to limit the countries or `off` to dial directly. |
+| MASQUE Options → MASQUE SNI | Enter one DNS name or several separated by commas without spaces. Leave blank for core defaults. |
+| Security → Skip Root Certificate Checks | Off by default. Enabling this disables certificate checks for several services including Zero Trust login. |
+
+To try a handshake helper, select **MASQUE**, turn off **HTTP/2 Mode** and set **IP Version** to **IPv4 only**. Enter `DE` in **HTTP/3 Handshake via**. Click **Save & Apply**, then **Restart** and run a **Connection Test**.
+
+[CLI examples, limitations and restoring defaults](CLIENT-GUIDE.en.md#core-25)
+
 ## Install options
 
 ```sh

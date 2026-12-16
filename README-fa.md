@@ -61,6 +61,22 @@ wget -qO /tmp/aether-install.sh https://raw.githubusercontent.com/moein8668-git/
 - **Zero Trust**: اتصال headless به سازمان با Access service token
 - **معماری**: x86_64، arm64، armv7 (باینری‌های استاتیک musl)
 
+## تنظیمات جدید هستهٔ ۲.۵ در LuCI
+
+در **Services → Aether** نسخهٔ هسته را بررسی کنید. این گزینه‌ها از [Aether v2.5.0](https://github.com/CluvexStudio/Aether/releases/tag/v2.5.0) به بعد در دسترس‌اند. برای استفاده از تنظیمات فرم، **Command Mode** را روی **Generated** بگذارید.
+
+| گزینه در LuCI | کاربرد و مقدار پیش‌فرض |
+| --- | --- |
+| MASQUE Options → HTTP/3 Handshake via | برای شروع اتصال از کد کشور مثل `DE` یا نشانی پروکسی HTTP یا SOCKS5 استفاده کنید. برای اتصال مستقیم این فیلد را خالی بگذارید. |
+| MASQUE Options → HTTP/3 Opener | حالت `auto` به‌طور پیش‌فرض STUN و QUIC v2 را امتحان می‌کند. گزینه‌های دیگر `stun`، `quic-v2` و `off` هستند. |
+| Basic Settings → gool NAT64 | در حالت **Modern** مقدار پیش‌فرض `auto` است. برای محدود کردن کشورها `NL,GB` و برای اتصال مستقیم `off` را وارد کنید. |
+| MASQUE Options → MASQUE SNI | یک یا چند نام دامنه را با ویرگول انگلیسی و بدون فاصله جدا کنید. فیلد خالی انتخاب را به هسته می‌سپارد. |
+| Security → Skip Root Certificate Checks | به‌طور پیش‌فرض خاموش است. روشن کردن آن بررسی گواهی چند سرویس از جمله ورود Zero Trust را غیرفعال می‌کند. |
+
+برای امتحان مسیر کمکی، پروتکل **MASQUE** را انتخاب کنید، **HTTP/2 Mode** را خاموش کنید و **IP Version** را روی **IPv4 only** بگذارید. در **HTTP/3 Handshake via** مقدار `DE` را وارد کنید. پس از **Save & Apply**، سرویس را با **Restart** راه‌اندازی مجدد کنید و با **Connection Test** اتصال را بسنجید.
+
+[مثال‌های خط فرمان، محدودیت‌ها و بازگرداندن تنظیمات](CLIENT-GUIDE.fa.md#core-25)
+
 ## گزینه‌های نصب
 
 ```sh

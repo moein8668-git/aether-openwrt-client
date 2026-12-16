@@ -175,6 +175,50 @@ firewall marks, and TLS key-share groups remain deliberately unexposed by this
 client. Transparent-proxy tools such as Passwall2 handle traffic splitting
 better on this router; the remaining controls retain their core defaults.
 
+<a id="core-25"></a>
+
+## Configuring connections on core 2.5 and later
+
+These examples assume **Generated** mode. Check the installed core with `aether-ctl version`. If the service is running, defer any restart prompt until the last change in a group.
+
+### HTTP/3 handshake routing
+
+With MASQUE, MIM or modern gool, `DE` starts the handshake through Psiphon in Germany. Traffic then moves to your own connection. To use your own proxy, replace `DE` with a URL such as `socks5://127.0.0.1:1080` or `http://127.0.0.1:8080`. Keep passwords out of shell history.
+
+```sh
+aether-ctl set handshake_via DE
+aether-ctl set opener auto
+```
+
+HTTP/2 and reverse Tor or Psiphon skip both settings above. IPv6-only skips the handshake helper. To omit QUIC v2 from `auto`, set `quic_v2` to `0`. To omit all opener packets, use `opener off`.
+
+### NAT64 for modern gool
+
+In **Basic Settings**, select protocol `gool` and **gool Flavor → Modern**. With a handshake helper, `auto` dials directly. For an explicit selection, use `NL`, `GB`, `FI`, `US`, IPv6 `/96` prefixes or a mixture in one list. Classic gool ignores this setting.
+
+```sh
+aether-ctl set nat64 NL,GB
+```
+
+### SNI names and certificate checks
+
+Enter valid DNS names separated by commas without spaces in **MASQUE SNI**. After a downgrade to core 2.4, the service passes only the first stored name and keeps the full list in the configuration.
+
+Keep `insecure` at `0`. Setting it to `1` skips certificate checks for Zero Trust login, bridge downloads, WARP API and DoH. This also affects `aether-ctl register`. The MASQUE gateway pinning control `tls_verify` is separate.
+
+### Restore defaults on core 2.5
+
+These commands reset the settings below. Record any custom SNI names and handshake helper you want to reuse first.
+
+```sh
+aether-ctl set handshake_via auto
+aether-ctl set opener auto
+aether-ctl set quic_v2 1
+aether-ctl set nat64 auto
+aether-ctl set masque_sni auto
+aether-ctl set insecure 0
+```
+
 ## Modern gool, register and API options (core v2.3 – v2.5)
 
 - **gool Flavor** (core v2.3+): `modern` runs WireGuard inside a MASQUE tunnel
@@ -191,9 +235,6 @@ better on this router; the remaining controls retain their core defaults.
   certificate by default when a Zero Trust team is set. `0` disables it (sent to
   the core through `AETHER_TLS_VERIFY`, never as a flag), `1` forces it on.
 - **ECH resolver / domain** (`ech_dns`, `ech_domain`, core v2.3+): used when ECH is set. `ech_dns` must be a URL (`udp://1.1.1.1:53`, `tcp://...` or `https://1.1.1.1/dns-query`); a bare IP makes the core stop.
-- **Core 2.5+** accepts comma-separated DNS names in `masque_sni`. For HTTP/3, set `handshake_via` to a region (DE) or SOCKS5/HTTP URL for the handshake only. IPv6-only and reverse modes skip this helper. Choose `opener` from auto, stun, quic-v2 or off.
-- Modern gool accepts `nat64` auto, off, or a comma list of NL, GB, FI, US and IPv6 /96 prefixes. Auto dials directly with a handshake helper.
-- Leave `insecure` off. Enabling it skips certificate checks for Zero Trust login, bridge downloads, WARP API and DoH, including during registration.
 - **MASQUE SNI** (`masque_sni`, core v2.4+): TLS server name sent to the gateway;
   core default `www.cloudflare.com`; a DNS name, not an IP.
 - **WARP API** (`api_address`, `api_host`, `api_sni`, core v2.4+): where and under
