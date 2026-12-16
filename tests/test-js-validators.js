@@ -57,6 +57,22 @@ function loaded(name) {
 
 ['aetherCheckDomain', 'aetherCheckApiAddress', 'aetherCheckTlsList', 'aetherCheckTlsPadding'].forEach(loaded);
 
+const proxy = 'http://localhost:8080';
+const withUpstream = { active: true, upstream: proxy };
+rejects('two active proxies', 'aetherCheckHandshake', ['socks5://localhost:1080', withUpstream]);
+accepts('region and upstream', 'aetherCheckHandshake', ['DE', withUpstream]);
+accepts('inactive helper', 'aetherCheckHandshake', [proxy, { active: false, upstream: proxy }]);
+rejects('IPv6 peer', 'aetherCheckHandshake', ['DE', { active: true, peer: '[::1]:443' }]);
+rejects('IPv6 outer', 'aetherCheckHandshake', ['DE', { active: true, outer: '[::1]:443' }]);
+const names = 'one.example,two.example';
+const domain = helpers.aetherCheckDomain;
+accepts('retain list after downgrade', 'aetherCheckSni', [names, false, names, domain]);
+rejects('new list on 2.4', 'aetherCheckSni', [names, false, '', domain]);
+accepts('replace list on 2.4', 'aetherCheckSni', ['one.example', false, names, domain]);
+accepts('new list on 2.5', 'aetherCheckSni', [names, true, '', domain]);
+rejects('empty list item', 'aetherCheckSni', [names + ',', true, '', domain]);
+rejects('long DNS label', 'aetherCheckDomain', ['x'.repeat(64) + '.example']);
+rejects('numeric with hyphen', 'aetherCheckDomain', ['12-3.456']);
 accepts('region', 'aetherCheckHandshake', ['DE']);
 accepts('proxy', 'aetherCheckHandshake', ['socks5://127.0.0.1:1080']);
 rejects('bad port', 'aetherCheckHandshake', ['http://localhost:65536']);

@@ -226,7 +226,7 @@ valid_domain() {
 	local d="$1" label rest
 	[ -n "$d" ] || return 1
 	case "$d" in
-		*[!A-Za-z0-9.-]*|.*|*.|*..*|-*|*-.*|*.-*) return 1 ;;
+		*[!A-Za-z0-9.-]*|.*|*.|*..*|-*|*-|*-.*|*.-*) return 1 ;;
 		*.*) ;;
 		*) return 1 ;;
 	esac
@@ -1252,6 +1252,46 @@ do_check_psiphon() {
 	return 1
 }
 
+# Check either edit order. Allow clearing a conflicting value and keep
+# inactive settings available when switching between transports.
+check_handshake_edit() {
+	local key="$1" value="$2" version="$3" via proto upstream peer outer peers
+	via="$(uci_get handshake_via)"
+	[ "$key" = handshake_via ] && via="$value"
+	[ -n "$via" ] || return 0
+	proto="$(uci_get protocol)"
+	reverse_capable "$proto" "$version" "$(uci_get gool_mode)" || return 0
+	[ "$(uci_get command_mode)" != manual ] && [ "$(uci_get http2_mode)" != 1 ] &&
+		[ "$(uci_get ip_version)" != ipv6 ] || return 0
+	case "$(uci_get tor_mode):$(uci_get psiphon_mode)" in
+		reverse:*|*:reverse|only:*|*:only) return 0 ;;
+	esac
+	upstream="$(uci_get upstream_proxy)"
+	peer="$(uci_get peer)"
+	if [ "$proto" = mim ]; then
+		outer="$(uci_get mim_outer)"
+		peers="$(uci_get mim_peers)"
+	fi
+	case "$key" in
+		upstream_proxy) upstream="$value" ;;
+		peer) peer="$value" ;;
+		mim_outer) [ "$proto" = mim ] && outer="$value" ;;
+		mim_peers) [ "$proto" = mim ] && peers="$value" ;;
+	esac
+	case "$via" in
+		*://*) [ -z "$upstream" ] || {
+			log_err "A handshake proxy conflicts with upstream_proxy. Use a region or clear one proxy."
+			return 1
+		} ;;
+	esac
+	case "$peer,${outer:-${peers%%,*}}" in
+		'['*|*,'['*)
+			log_err "Handshake routing requires IPv4. Clear the fixed IPv6 peer or handshake_via."
+			return 1 ;;
+	esac
+	return 0
+}
+
 do_set() {
 	local key="$1"
 	local value="$2"
@@ -1713,6 +1753,12 @@ do_set() {
 			;;
 	esac
 
+	case "$key" in
+		handshake_via|upstream_proxy|peer|mim_outer|mim_peers)
+			if [ -n "$value" ] && core_supports_v25 "$installed_version"; then
+				check_handshake_edit "$key" "$value" "$installed_version" || return 1
+			fi ;;
+	esac
 	uci_set "$key" "$value"
 	$UCI commit aether
 	if [ "$key" = "enabled" ]; then

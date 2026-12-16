@@ -272,9 +272,48 @@ append_tls_options() {
 	done
 }
 
+# Check before opening a procd instance, including for manually edited UCI.
+h3_options_active() {
+	[ "$reverse_ok" = 1 ] && [ "$http2_mode" != 1 ] || return 1
+	case "$tor_mode:$psiphon_mode" in
+		reverse:*|*:reverse|only:*|*:only) return 1 ;;
+	esac
+	return 0
+}
+
+check_handshake() {
+	[ -n "$handshake_via" ] && [ "$ip_version" != ipv6 ] && h3_options_active || return 0
+	case "$handshake_via" in
+		[A-Za-z][A-Za-z]) ;;
+		*)
+			if [ -n "$upstream_proxy" ]; then
+				logger -t aether "A handshake proxy conflicts with upstream_proxy. Use a region or clear one proxy."
+				return 1
+			fi
+			if ! valid_upstream "$handshake_via"; then
+				logger -t aether "Invalid handshake proxy. Check the scheme, host and port."
+				return 1
+			fi ;;
+	esac
+	case "$handshake_via" in
+		*@*) [ "$command" = "$RUNNER" ] || {
+			logger -t aether "Authenticated handshake proxy requires aether-run"
+			return 1
+		} ;;
+	esac
+	local outer=''
+	[ "$protocol" = mim ] && outer="${mim_outer:-${mim_peers%%,*}}"
+	case "$peer,$outer" in
+		'['*|*,'['*)
+			logger -t aether "Handshake routing requires IPv4. Clear the fixed IPv6 peer or handshake_via."
+			return 1 ;;
+	esac
+	return 0
+}
+
 # Call only for generated commands. Keep stored settings across downgrades.
 append_v25_options() {
-	local handshake_via opener nat64 insecure
+	local opener nat64 insecure
 	core_supports_v25 "$installed_version" || return 0
 	config_get insecure main insecure '0'
 	if [ "$insecure" = 1 ]; then
@@ -287,18 +326,15 @@ append_v25_options() {
 			*) procd_append_param command --nat64 "$nat64" ;;
 		esac
 	fi
-	[ "$masque_side" = 1 ] && [ "$http2_mode" != 1 ] &&
-		[ "$tor_mode" != reverse ] && [ "$psiphon_mode" != reverse ] || return 0
+	h3_options_active || return 0
 	config_get opener main opener auto
 	case "$opener" in
 		stun|quic-v2|off) procd_append_param command --opener "$opener" ;;
 	esac
-	config_get handshake_via main handshake_via ''
 	if [ -n "$handshake_via" ] && [ "$ip_version" != ipv6 ]; then
 		case "$handshake_via" in
 			*@*)
 				# Keep proxy credentials out of procd, ubus and the command preview.
-				[ "$command" = "$RUNNER" ] || return 1
 				procd_set_param env AETHER_LOAD_HANDSHAKE=1
 				procd_append_param command --h3 ;;
 			*) procd_append_param command --h3 --handshake-via "$handshake_via" ;;
@@ -323,7 +359,7 @@ start_service() {
 	local command_mode custom_command
 	local manual_args
 	local gool_mode gool_peer masque_sni api_address api_host api_sni tls_verify
-	local ech_dns ech_domain gool_modern reverse_ok
+	local ech_dns ech_domain gool_modern reverse_ok handshake_via
 	local installed_version supports_v16 supports_v17 supports_v18 supports_v19 supports_v20 supports_v21
 	local supports_v23 supports_v24
 
@@ -488,6 +524,12 @@ start_service() {
 		return 1
 	fi
 
+	if core_supports_v25 "$installed_version" &&
+	   { [ "$command_mode" != manual ] || [ -z "$custom_command" ]; }; then
+		config_get handshake_via main handshake_via ''
+		check_handshake || return 1
+	fi
+
 	mkdir -p "$(dirname "$config_path")" 2>/dev/null
 	# Drop empty stubs so all transports can provision; keep valid identity files.
 	# MIM's inner identity is the secondary sibling of the MASQUE identity.
@@ -647,14 +689,8 @@ start_service() {
 
 	[ -n "$obfuscation_profile" ] && procd_append_param command --noize "$obfuscation_profile"
 	# MASQUE-side options also apply to modern gool, whose outer hop is MASQUE.
-	local masque_side=0
-	if [ "$protocol" = "masque" ] || [ "$protocol" = "mim" ] || [ "$gool_modern" -eq 1 ]; then
-		masque_side=1
-	fi
-	append_v25_options || {
-		logger -t aether "Authenticated handshake proxy requires aether-run"
-		return 1
-	}
+	local masque_side="$reverse_ok"
+	append_v25_options
 	if [ "$masque_side" -eq 1 ]; then
 		[ "$http2_mode" = "1" ] && procd_append_param command --h2
 		[ "$supports_v20" -eq 1 ] && [ "$quic_v2" = "0" ] &&

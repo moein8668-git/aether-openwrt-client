@@ -67,10 +67,12 @@ t_no "double compression" valid_nat64 1::2::3/96
 
 # Exercise the generated arguments with mock UCI and procd functions.
 load_fn "$INIT" core_supports_v25
+load_fn "$INIT" h3_options_active
+load_fn "$INIT" check_handshake
 load_fn "$INIT" append_v25_options
+logger() { :; }
 config_get() {
 	case "$1" in
-		handshake_via) handshake_via="${helper:-DE}" ;;
 		opener) opener=stun ;;
 		nat64) nat64=GB ;;
 		insecure) insecure="$4" ;;
@@ -78,25 +80,73 @@ config_get() {
 }
 procd_append_param() { shift; printf '%s ' "$@"; }
 installed_version=2.4.0
-gool_modern=1 masque_side=1 http2_mode=0 ip_version=ipv4 tor_mode=off psiphon_mode=off
+protocol=gool handshake_via=DE gool_modern=1 reverse_ok=1 http2_mode=0 ip_version=ipv4 tor_mode=off psiphon_mode=off
 t_eq "old core" "" append_v25_options
 installed_version=2.5.0
 t_eq "modern gool" "--nat64 GB --opener stun --h3 --handshake-via DE " append_v25_options
 procd_set_param() { printf '%s ' "$@"; }
 command=/usr/bin/aether-run RUNNER=/usr/bin/aether-run
-helper=socks5://user:pass@localhost:1080
+handshake_via=socks5://user:pass@localhost:1080
 t_eq "credential-free procd args" "--nat64 GB --opener stun env AETHER_LOAD_HANDSHAKE=1 --h3 " append_v25_options
 command=/usr/bin/aether
-t_no "authenticated proxy without launcher" append_v25_options
-unset helper
+t_no "authenticated proxy without launcher" check_handshake
+command="$RUNNER"
+t_ok "authenticated proxy with launcher" check_handshake
+upstream_proxy=http://localhost:8080
+t_no "two proxies" check_handshake
+http2_mode=1
+t_ok "HTTP/2 ignores saved helper" check_handshake
+http2_mode=0 handshake_via=DE
+t_ok "region with upstream" check_handshake
+peer='[2001:db8::1]:443'
+t_no "IPv6 fixed peer" check_handshake
+peer='' protocol=mim mim_peers='[2001:db8::1]:443,192.0.2.1:443'
+t_no "IPv6 outer hop" check_handshake
+mim_peers='192.0.2.1:443,[2001:db8::1]:443'
+t_ok "IPv6 inner hop" check_handshake
+upstream_proxy='' protocol=masque
 gool_modern=0 ip_version=ipv6
 t_eq "IPv6" "--opener stun " append_v25_options
 ip_version=ipv4 http2_mode=1
 t_eq "HTTP/2" "" append_v25_options
 http2_mode=0 tor_mode=reverse
 t_eq "reverse" "" append_v25_options
-tor_mode=off masque_side=0
+tor_mode=off psiphon_mode=only
+t_eq "Psiphon only" "" append_v25_options
+psiphon_mode=off tor_mode=only
+t_eq "Tor only" "" append_v25_options
+tor_mode=off reverse_ok=0
 t_eq "WireGuard" "" append_v25_options
+
+t_no "trailing hyphen in SNI" valid_sni_list one.example,two.example-
+
+# Exercise both edit orders without writing UCI or touching the service.
+test_set_proxy() (
+	load_fn "$CTL" do_set
+	load_fn "$CTL" check_handshake_edit
+	core_version() { echo 2.5.0; }
+	core_is_v15() { return 1; }
+	uci_get() {
+		case "$1" in
+			handshake_via) echo "$saved_via" ;;
+			upstream_proxy) echo "$saved_upstream" ;;
+		esac
+	}
+	uci_set() { :; }
+	log_err() { :; }
+	log_info() { :; }
+	is_running() { return 1; }
+	UCI=true
+	do_set "$1" "$2"
+)
+saved_upstream=http://localhost:8080
+t_no "reject a second proxy" test_set_proxy handshake_via socks5://localhost:1080
+t_ok "accept region" test_set_proxy handshake_via DE
+saved_upstream='' saved_via=socks5://localhost:1080
+t_no "reject upstream with helper proxy" test_set_proxy upstream_proxy http://localhost:8080
+t_no "reject fixed IPv6 peer with helper" test_set_proxy peer '[2001:db8::1]:443'
+t_ok "accept IPv4 peer with helper" test_set_proxy peer '192.0.2.1:443'
+t_ok "clear helper" test_set_proxy handshake_via auto
 
 # --- upstream validation (ctl and init.d must agree) ------------------
 for fn in valid_upstream init_valid_upstream; do

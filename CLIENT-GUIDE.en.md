@@ -190,7 +190,9 @@ aether-ctl set handshake_via DE
 aether-ctl set opener auto
 ```
 
-HTTP/2 and reverse Tor or Psiphon skip both settings above. IPv6-only skips the handshake helper. To omit QUIC v2 from `auto`, set `quic_v2` to `0`. To omit all opener packets, use `opener off`.
+If you already use `upstream_proxy`, choose a region or clear `handshake_via`. The core rejects two proxy URLs together. A fixed peer or MIM outer hop must use IPv4 when the helper is active.
+
+HTTP/2 and the `reverse` and `only` modes of Tor or Psiphon skip both settings above. IPv6-only skips the handshake helper. To omit QUIC v2 from `auto`, set `quic_v2` to `0`. To omit all opener packets, use `opener off`.
 
 ### NAT64 for modern gool
 

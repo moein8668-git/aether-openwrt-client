@@ -127,7 +127,13 @@ function aetherCoreSupportsV25(version) {
 	return !!m && (Number(m[1]) > 2 || (Number(m[1]) === 2 && Number(m[2]) >= 5));
 }
 
-function aetherCheckHandshake(value) {
+function aetherCheckHandshake(value, settings) {
+	if (value && settings && settings.active) {
+		if (settings.upstream && value.indexOf('://') >= 0)
+			return 'A handshake proxy conflicts with Upstream Proxy. Use a region or clear one proxy.';
+		if (/^\[/.test(settings.peer || '') || /^\[/.test(settings.outer || ''))
+			return 'Handshake routing requires IPv4. Clear the fixed IPv6 peer or handshake helper.';
+	}
 	if (!value || /^[a-z]{2}$/i.test(value))
 		return true;
 	var m = value.match(/^(?:socks5|http):\/\/(?:[^@\/\s]+@)?(?:\[[a-fA-F0-9:.]+\]|[^:\/\[\]@\s]+):(\d{1,5})\/?$/);
@@ -166,12 +172,23 @@ function aetherEffectiveProto(protocol, goolMode, supportsV23) {
 function aetherCheckDomain(value) {
 	if (!value)
 		return true;
-	if (/^[0-9.]+$/.test(value) ||
+	if (!/[a-z]/i.test(value) || value.split('.').some(function(label) { return label.length > 63; }) ||
 	    !/^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$/.test(value))
 		return 'Use a DNS name such as www.cloudflare.com';
 	if (String(value).length > 253)
 		return 'The name is longer than 253 characters';
 	return true;
+}
+
+function aetherCheckSni(value, supportsList, stored, checkDomain) {
+	if (!value)
+		return true;
+	// A downgrade must not prevent unrelated edits or discard the other names.
+	if (!supportsList && value !== stored)
+		return checkDomain(value);
+	return value.split(',').every(function(name) {
+		return name && checkDomain(name) === true;
+	}) || 'Enter comma-separated DNS names without spaces';
 }
 
 /* ip, name, ip:port or [ipv6]:port. Mirrors valid_api_address() in aether-ctl:
@@ -1357,7 +1374,25 @@ return view.extend({
 					'Use a Psiphon region (DE) or a socks5:// or http:// proxy URL for the handshake only. Leave blank for direct access. Ignored for HTTP/2, reverse modes and IPv6-only.');
 				o.password = true;
 				o.rmempty = true;
-				o.validate = function(section_id, value) { return aetherCheckHandshake(value); };
+				o.validate = function(section_id, value) {
+					if (!value)
+						return true;
+					function field(name) {
+						var opt = (m.lookupOption(name, section_id) || [])[0];
+						return opt ? opt.formvalue(section_id) : null;
+					}
+					var proto = currentEffectiveProto(section_id);
+					return aetherCheckHandshake(value, {
+						active: ['masque', 'mim', 'gool-modern'].indexOf(proto) >= 0 &&
+							field('command_mode') !== 'manual' && field('http2_mode') !== '1' &&
+							field('ip_version') !== 'ipv6' &&
+							!['only', 'reverse'].includes(field('tor_mode')) &&
+							!['only', 'reverse'].includes(field('psiphon_mode')),
+						upstream: field('upstream_proxy'),
+						peer: field('peer'),
+						outer: proto === 'mim' && (field('mim_outer') || field('mim_peers'))
+					});
+				};
 				masqueOptionOpts.push(o);
 
 				o = s.option(form.ListValue, 'opener', 'HTTP/3 Opener',
@@ -1415,14 +1450,10 @@ return view.extend({
 			if (supportsV24) {
 				o = s.option(form.Value, 'masque_sni', 'MASQUE SNI',
 					supportsV25 ? 'Enter one DNS name or a comma-separated list. Leave blank for automatic selection.' :
-					'TLS server name sent to the MASQUE gateway (core default www.cloudflare.com). Must be a DNS name, not an IP address.');
+					'Core 2.4 uses the first stored name. Enter a single DNS name to replace the list.');
 				o.rmempty = true;
 				o.validate = function(section_id, value) {
-					if (!value || !supportsV25)
-						return aetherCheckDomain(value);
-					return value.split(',').every(function(name) {
-						return name && aetherCheckDomain(name) === true;
-					}) || 'Enter comma-separated DNS names without spaces';
+					return aetherCheckSni(value, supportsV25, uci.get('aether', section_id, 'masque_sni'), aetherCheckDomain);
 				};
 				masqueOptionOpts.push(o);
 			}
