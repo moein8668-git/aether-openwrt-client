@@ -7,6 +7,14 @@ UCI=/sbin/uci
 # Inherit a private umask so every parent directory passes Arti's security check.
 umask 077
 
+# Only the generated HTTP/3 command requests an authenticated helper.
+if [ "$AETHER_LOAD_HANDSHAKE" = 1 ]; then
+	AETHER_HANDSHAKE_VIA="$($UCI -q get aether.main.handshake_via)" || exit 1
+	[ -n "$AETHER_HANDSHAKE_VIA" ] || exit 1
+	export AETHER_HANDSHAKE_VIA
+	unset AETHER_LOAD_HANDSHAKE
+fi
+
 team="$($UCI -q get aether.main.team 2>/dev/null)"
 if [ -n "$team" ]; then
 	access_id="$($UCI -q get aether.main.access_id 2>/dev/null)"

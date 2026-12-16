@@ -175,7 +175,7 @@ firewall marks, and TLS key-share groups remain deliberately unexposed by this
 client. Transparent-proxy tools such as Passwall2 handle traffic splitting
 better on this router; the remaining controls retain their core defaults.
 
-## Modern gool, register and API options (core v2.3 / v2.4)
+## Modern gool, register and API options (core v2.3 – v2.5)
 
 - **gool Flavor** (core v2.3+): `modern` runs WireGuard inside a MASQUE tunnel
   (the core default since 2.3); `classic` is the older WireGuard-in-WireGuard
@@ -191,6 +191,9 @@ better on this router; the remaining controls retain their core defaults.
   certificate by default when a Zero Trust team is set. `0` disables it (sent to
   the core through `AETHER_TLS_VERIFY`, never as a flag), `1` forces it on.
 - **ECH resolver / domain** (`ech_dns`, `ech_domain`, core v2.3+): used when ECH is set. `ech_dns` must be a URL (`udp://1.1.1.1:53`, `tcp://...` or `https://1.1.1.1/dns-query`); a bare IP makes the core stop.
+- **Core 2.5+** accepts comma-separated DNS names in `masque_sni`. For HTTP/3, set `handshake_via` to a region (DE) or SOCKS5/HTTP URL for the handshake only. IPv6-only and reverse modes skip this helper. Choose `opener` from auto, stun, quic-v2 or off.
+- Modern gool accepts `nat64` auto, off, or a comma list of NL, GB, FI, US and IPv6 /96 prefixes. Auto dials directly with a handshake helper.
+- Leave `insecure` off. Enabling it skips certificate checks for Zero Trust login, bridge downloads, WARP API and DoH, including during registration.
 - **MASQUE SNI** (`masque_sni`, core v2.4+): TLS server name sent to the gateway;
   core default `www.cloudflare.com`; a DNS name, not an IP.
 - **WARP API** (`api_address`, `api_host`, `api_sni`, core v2.4+): where and under
@@ -393,7 +396,7 @@ chmod +x /tmp/aether-install.sh
 ```
 
 The installer lists up to five newest stable core releases from v1.5.0 onward
-and defaults to v2.4.0. For automation use `--non-interactive`; add
+and defaults to v2.5.0. For automation use `--non-interactive`; add
 `--version vX.Y.Z` to choose a valid published release from v1.5.0 onward.
 `aether-ctl update` fetches the latest repository updater and runs the same
 installer flow; `aether-ctl change-version vX.Y.Z` is the explicit shortcut for

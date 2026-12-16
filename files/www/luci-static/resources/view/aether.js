@@ -12,7 +12,7 @@
 'require ui';
 'require view';
 
-var AETHER_CLIENT_VERSION = 'v0.10.0';
+var AETHER_CLIENT_VERSION = 'v0.11.0';
 
 /* Obfuscation profiles from Aether core guide — depend on protocol. */
 var AETHER_PROFILES = {
@@ -120,6 +120,37 @@ function aetherCoreSupportsV24(version) {
 	if (!m)
 		return false;
 	return Number(m[1]) > 2 || (Number(m[1]) === 2 && Number(m[2]) >= 4);
+}
+
+function aetherCoreSupportsV25(version) {
+	var m = String(version || '').match(/(?:^|\s)v?(\d+)\.(\d+)\.(\d+)/);
+	return !!m && (Number(m[1]) > 2 || (Number(m[1]) === 2 && Number(m[2]) >= 5));
+}
+
+function aetherCheckHandshake(value) {
+	if (!value || /^[a-z]{2}$/i.test(value))
+		return true;
+	var m = value.match(/^(?:socks5|http):\/\/(?:[^@\/\s]+@)?(?:\[[a-fA-F0-9:.]+\]|[^:\/\[\]@\s]+):(\d{1,5})\/?$/);
+	return (m && Number(m[1]) > 0 && Number(m[1]) <= 65535) ||
+		'Enter a two-letter region or a socks5:// or http:// URL with a port';
+}
+
+function aetherCheckNat64(value) {
+	if (!value || value === 'off' || value === 'auto')
+		return true;
+	return value.split(',').every(function(item) {
+		if (/^(NL|GB|FI|US)$/.test(item))
+			return true;
+		if (!/^[a-fA-F0-9:]+\/96$/.test(item))
+			return false;
+		var addr = item.slice(0, -3);
+		var halves = addr.split('::');
+		if (halves.length > 2 || /:::/i.test(addr) || /^:[^:]|[^:]:$/.test(addr))
+			return false;
+		var groups = addr.split(':').filter(Boolean);
+		return (halves.length === 2 ? groups.length < 8 : groups.length === 8) &&
+			groups.every(function(group) { return group.length <= 4; });
+	}) || 'Use auto, off or a comma list of NL, GB, FI, US or IPv6 /96 prefixes';
 }
 
 /* Maps the stored protocol plus gool_mode to the profile/option family. */
@@ -690,6 +721,7 @@ return view.extend({
 			var supportsV21 = aetherCoreSupportsV21(st.version);
 			var supportsV23 = aetherCoreSupportsV23(st.version);
 			var supportsV24 = aetherCoreSupportsV24(st.version);
+			var supportsV25 = aetherCoreSupportsV25(st.version);
 			var tbl = E('table', { 'class': 'table' });
 
 			function row(label, val) {
@@ -1102,6 +1134,16 @@ return view.extend({
 				o.depends({ protocol: 'gool', gool_mode: 'modern' });
 			}
 
+			if (supportsV25) {
+				o = s.option(form.Value, 'nat64', 'gool NAT64',
+					'Auto uses public NAT64 where available, or connects directly with a handshake helper. Choose off for direct access or enter a list such as NL,GB or an IPv6 /96 prefix.');
+				['auto', 'off', 'NL', 'GB', 'FI', 'US'].forEach(function(v) { o.value(v); });
+				o.default = 'auto';
+				o.validate = function(section_id, value) { return aetherCheckNat64(value); };
+				o.depends({ protocol: 'gool', gool_mode: 'modern' });
+				o.retain = true;
+			}
+
 			o = s.option(form.Value, 'socks_listen', 'SOCKS5 Listen Address');
 			o.default = '0.0.0.0:1819';
 			o.datatype = 'ipaddrport';
@@ -1155,7 +1197,10 @@ return view.extend({
 				el.appendChild(E('div', { 'class': 'alert-message notice' },
 					'Aether Core v2.3 compatibility mode: modern gool (WireGuard inside MASQUE), reverse Tor/Psiphon over modern gool, ECH resolver and certificate-pinning controls are available. MASQUE SNI, WARP API and TLS fingerprint options need core v2.4.'));
 			}
-			if (supportsV24) {
+			if (supportsV25) {
+				el.appendChild(E("div", { "class": "alert-message notice" },
+					"Core 2.5+ supports HTTP/3 handshake helpers, opener selection, modern gool NAT64 and multiple MASQUE server names."));
+			} else if (supportsV24) {
 				el.appendChild(E('div', { 'class': 'alert-message notice' },
 					'Aether Core v2.4 compatibility mode: MASQUE SNI, WARP API reachability, TLS fingerprint tuning, the verified scan and strict upstream checking are available. Listeners open at start and queue clients until the tunnel validates, so an open SOCKS port no longer proves the tunnel is up.'));
 			}
@@ -1307,9 +1352,27 @@ return view.extend({
 
 			s = m.section(form.NamedSection, 'main', 'aether', 'MASQUE Options');
 
+			if (supportsV25) {
+				o = s.option(form.Value, 'handshake_via', 'HTTP/3 Handshake via',
+					'Use a Psiphon region (DE) or a socks5:// or http:// proxy URL for the handshake only. Leave blank for direct access. Ignored for HTTP/2, reverse modes and IPv6-only.');
+				o.password = true;
+				o.rmempty = true;
+				o.validate = function(section_id, value) { return aetherCheckHandshake(value); };
+				masqueOptionOpts.push(o);
+
+				o = s.option(form.ListValue, 'opener', 'HTTP/3 Opener',
+					'Auto tries STUN and QUIC v2. HTTP/2 and reverse modes ignore this option.');
+				o.value('auto', 'Automatic');
+				o.value('stun', 'STUN');
+				o.value('quic-v2', 'QUIC v2');
+				o.value('off', 'Off');
+				o.default = 'auto';
+				masqueOptionOpts.push(o);
+			}
+
 			if (supportsV20) {
 				o = s.option(form.Flag, 'quic_v2', 'Use QUIC v2 Opener',
-					'Enabled by default for HTTP/3. Disable only when the v2 opener is incompatible with your network.');
+					supportsV25 ? 'Include QUIC v2 when the opener is Automatic.' : 'Enabled by default for HTTP/3. Disable only when the v2 opener is incompatible with your network.');
 				o.default = '1';
 				masqueOptionOpts.push(o);
 			}
@@ -1351,9 +1414,16 @@ return view.extend({
 
 			if (supportsV24) {
 				o = s.option(form.Value, 'masque_sni', 'MASQUE SNI',
+					supportsV25 ? 'Enter one DNS name or a comma-separated list. Leave blank for automatic selection.' :
 					'TLS server name sent to the MASQUE gateway (core default www.cloudflare.com). Must be a DNS name, not an IP address.');
 				o.rmempty = true;
-				o.validate = function(section_id, value) { return aetherCheckDomain(value); };
+				o.validate = function(section_id, value) {
+					if (!value || !supportsV25)
+						return aetherCheckDomain(value);
+					return value.split(',').every(function(name) {
+						return name && aetherCheckDomain(name) === true;
+					}) || 'Enter comma-separated DNS names without spaces';
+				};
 				masqueOptionOpts.push(o);
 			}
 
@@ -1374,6 +1444,11 @@ return view.extend({
 
 			if (supportsV23) {
 				s = m.section(form.NamedSection, 'main', 'aether', 'Security');
+				if (supportsV25) {
+					o = s.option(form.Flag, 'insecure', 'Skip Root Certificate Checks',
+						'Warning: disables certificate checks for Zero Trust login, bridge downloads, WARP API and DoH. Leave off to protect against interception. Gateway pinning is separate.');
+					o.default = '0';
+				}
 				o = s.option(form.ListValue, 'tls_verify', 'Gateway Certificate Pinning',
 					'Core v2.4 pins the gateway certificate by default when a Zero Trust team is set. Disable only to debug a TLS-intercepting network; it is passed to the core through the environment, never as a flag.');
 				o.value('', 'Core default');

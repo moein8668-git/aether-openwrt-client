@@ -108,6 +108,15 @@ core_supports_v24() {
 		{ [ "$major" -eq 2 ] 2>/dev/null && [ "$minor" -ge 4 ] 2>/dev/null; }
 }
 
+core_supports_v25() {
+	local version="$1" major minor rest
+	major="${version%%.*}"
+	rest="${version#*.}"
+	minor="${rest%%.*}"
+	[ "$major" -gt 2 ] 2>/dev/null ||
+		{ [ "$major" -eq 2 ] 2>/dev/null && [ "$minor" -ge 5 ] 2>/dev/null; }
+}
+
 # Pure capability rule, so it can be unit-tested without a core or UCI:
 # reverse Tor/Psiphon needs a carrier that speaks TCP. The core refuses only
 # --wg and --gool-classic (see "aether --help": "... refuses --wg and
@@ -179,6 +188,40 @@ valid_upstream() {
 
 # A DNS name (labels of letters, digits and hyphens separated by dots).
 # Rejects IPv4 literals, which --masque-sni refuses.
+valid_sni_list() {
+	local rest="$1"
+	while valid_domain "${rest%%,*}"; do
+		case "$rest" in
+			*,*) rest="${rest#*,}" ;;
+			*) return 0 ;;
+		esac
+	done
+	return 1
+}
+
+valid_nat64() {
+	local rest="$1" item
+	case "$rest" in auto|off) return 0 ;; esac
+	while :; do
+		item="${rest%%,*}"
+		case "$item" in
+			NL|GB|FI|US) ;;
+			*:*/*)
+				[ "${item##*/}" = 96 ] || return 1
+				printf '%s\n' "${item%/*}" | awk -F: '
+					NR != 1 || /[^a-fA-F0-9:]/ || /:::/ || /^:[^:]/ || /[^:]:$/ {exit 1}
+					{for(i=1;i<=NF;i++) if(length($i)>4) exit 1
+					 n=gsub(/::/,"&")
+					 if(n==0 ? NF!=8 : n!=1 || NF-1-($0~/^::/)-($0~/::$/)>7) exit 1}' || return 1 ;;
+			*) return 1 ;;
+		esac
+		case "$rest" in
+			*,*) rest="${rest#*,}" ;;
+			*) return 0 ;;
+		esac
+	done
+}
+
 valid_domain() {
 	local d="$1" label rest
 	[ -n "$d" ] || return 1
@@ -368,6 +411,9 @@ do_register() {
 		v="$(uci_get api_host)";    [ -n "$v" ] && set -- "$@" --api-host "$v"
 		v="$(uci_get api_sni)";     [ -n "$v" ] && set -- "$@" --api-sni "$v"
 		[ "$(uci_get fragment_tls)" = "1" ] && set -- "$@" --fragment
+	fi
+	if core_supports_v25 "$ver" && [ "$(uci_get insecure)" = 1 ]; then
+		set -- "$@" --insecure
 	fi
 	v="$(uci_get upstream_proxy)"
 	[ -n "$v" ] && core_supports_v17 "$ver" && set -- "$@" --upstream "$v"
@@ -620,6 +666,12 @@ do_show() {
 	if [ "$masque_side" -eq 1 ] && [ "$supports_v23" -eq 1 ]; then
 		[ -n "$ech_dns" ] && log_key "ECH DNS" "$ech_dns"
 		[ -n "$ech_domain" ] && log_key "ECH Domain" "$ech_domain"
+	fi
+	if core_supports_v25 "$installed_version"; then
+		log_key "Handshake via" "$(redact_url "$(uci_get handshake_via)")"
+		log_key "HTTP/3 opener" "$(uci_get opener)"
+		log_key "gool NAT64" "$(uci_get nat64)"
+		[ "$(uci_get insecure)" = 1 ] && log_key "Root checks" "DISABLED"
 	fi
 	if [ "$supports_v24" -eq 1 ]; then
 		[ -n "$masque_sni" ] && log_key "MASQUE SNI" "$masque_sni"
@@ -1267,7 +1319,11 @@ do_set() {
 		echo "  gool_peer           ip:port modern gool MASQUE hop (v2.3+; 'auto' clears)"
 		echo "  tls_verify          1/0 gateway certificate pinning (v2.3+; 0 disables, auto = default)"
 		echo "  ech_dns|ech_domain  ECH resolver (udp://, tcp:// or https:// URL) / domain (v2.3+; 'auto' clears)"
-		echo "  masque_sni          MASQUE TLS SNI name (v2.4+; 'auto' clears)"
+		echo "  handshake_via       HTTP/3 region or socks5:// or http:// URL (auto clears, v2.5+)"
+		echo "  opener              auto|stun|quic-v2|off (v2.5+)"
+		echo "  nat64               auto|off|NL,GB,FI,US or IPv6 /96 prefixes (modern gool, v2.5+)"
+		echo "  insecure            1 skips root certificate checks, 0 keeps defaults (v2.5+)"
+		echo "  masque_sni          MASQUE TLS SNI name (comma list on v2.5+, single on v2.4+; 'auto' clears)"
 		echo "  api_address         WARP API ip[:port] or name (v2.4+; 'auto' clears)"
 		echo "  api_host|api_sni    WARP API Host header / TLS SNI (v2.4+; 'auto' clears)"
 		echo "  tls_ciphers ...     TLS fingerprint tuning (v2.4+; see CLIENT-GUIDE)"
@@ -1333,6 +1389,14 @@ do_set() {
 		esac
 	fi
 
+	if ! core_supports_v25 "$installed_version"; then
+		case "$key:$value" in
+			handshake_via:*|opener:*|nat64:*|insecure:*|masque_sni:*,*)
+				log_err "$key requires Aether core v2.5.0 or newer"
+				return 1 ;;
+		esac
+	fi
+
 	case "$key" in
 		enabled)
 			case "$value" in
@@ -1379,10 +1443,23 @@ do_set() {
 				auto) value="" ;;
 				*) valid_hostport "$value" || { log_err "Invalid gool_peer: $value (use ip:port or auto)"; return 1; } ;;
 			esac ;;
+		handshake_via)
+			case "$value" in
+				auto) value="" ;;
+				[A-Za-z][A-Za-z]) ;;
+				socks5://*|http://*) valid_upstream "$value" || { log_err "Invalid handshake proxy"; return 1; } ;;
+				*) log_err "Use a two-letter region, socks5:// or http:// URL, or auto"; return 1 ;;
+			esac ;;
+		opener)
+			case "$value" in auto|stun|quic-v2|off) ;; *) log_err "Invalid opener"; return 1 ;; esac ;;
+		nat64)
+			valid_nat64 "$value" || { log_err "Invalid NAT64 country or /96 prefix"; return 1; } ;;
+		insecure)
+			case "$value" in 0|1) ;; *) log_err "Use 0 or 1"; return 1 ;; esac ;;
 		masque_sni)
 			case "$value" in
 				auto) value="" ;;
-				*) valid_domain "$value" || { log_err "Invalid masque_sni: $value (use a DNS name, not an IP; auto clears)"; return 1; } ;;
+				*) valid_sni_list "$value" || { log_err "Invalid masque_sni: $value (use a DNS name, not an IP; auto clears)"; return 1; } ;;
 			esac ;;
 		api_address)
 			case "$value" in
@@ -1627,7 +1704,9 @@ do_set() {
 						return 1
 					} ;;
 			esac ;;
-		socks_listen|http_proxy|obfuscation_profile|h2_peer|fragment_size|fragment_delay|peer|log_level|team|access_id|access_secret|access_token) ;;
+		socks_listen)
+			valid_hostport "$value" || { log_err "Expected listen address and port (1-65535)"; return 1; } ;;
+		http_proxy|obfuscation_profile|h2_peer|fragment_size|fragment_delay|peer|log_level|team|access_id|access_secret|access_token) ;;
 		*)
 			log_err "Unknown configuration option: $key"
 			return 1
@@ -1644,6 +1723,8 @@ do_set() {
 		fi
 	fi
 	if [ "$key" = "access_secret" ] || [ "$key" = "access_token" ]; then
+		log_info "Set $key = (redacted)"
+	elif [ "$key" = "handshake_via" ]; then
 		log_info "Set $key = (redacted)"
 	elif [ "$key" = "upstream_proxy" ]; then
 		log_info "Set $key = $(redact_url "$value")"

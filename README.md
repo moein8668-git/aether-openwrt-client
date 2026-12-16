@@ -4,7 +4,7 @@ Quick guide: [English client guide](CLIENT-GUIDE.en.md) | [راهنمای فار
 
 # Aether OpenWrt Client
 
-**Client release: v0.10.0**
+**Client release: v0.11.0**
 
 OpenWrt integration for [Aether](https://github.com/CluvexStudio/Aether) — a censorship circumvention client.
 
@@ -26,7 +26,7 @@ wget -qO /tmp/aether-install.sh https://raw.githubusercontent.com/moein8668-git/
 During install you will be asked:
 
 - **Aether core version**: the newest stable releases from v1.5.0 onward are
-  shown (up to five). Press Enter for the v2.4.0 default, select a listed
+  shown (up to five). Press Enter for the v2.5.0 default, select a listed
   release, or type a valid v1.5.0-or-newer `vX.Y.Z` version.
 - **Install curl?** Defaults to **Yes**. curl enables LuCI connection tests and end-to-end watchdog recovery. Use `--no-curl` to skip it; the tunnel will work, but the watchdog will not start.
 
@@ -66,7 +66,7 @@ During install you will be asked:
 /tmp/aether-install.sh --force-config  # overwrite existing config
 /tmp/aether-install.sh --no-curl       # skip curl installation prompt
 /tmp/aether-install.sh --version v1.5.0 --start
-/tmp/aether-install.sh --non-interactive --start  # use v2.4.0, no prompts
+/tmp/aether-install.sh --non-interactive --start  # use v2.5.0, no prompts
 ```
 
 ## Uninstall
@@ -95,7 +95,7 @@ aether-ctl passwall status            # show Passwall2 state and matching nodes
 aether-ctl passwall localhost off     # stop Passwall2 proxying router-local traffic
 aether-ctl passwall add-node          # create a socks node -> Aether (e.g. 127.0.0.1:1819)
 aether-ctl version
-aether-ctl update                       # fetch latest client updater, keep v2.4.0 default
+aether-ctl update                       # fetch latest client updater, keep v2.5.0 default
 aether-ctl change-version v1.5.0 --start
 aether-ctl update --version v1.5.0 --start
 aether-ctl set tor_mode tunnel            # Tor through WARP (v2.0.0+ Tor build)
@@ -119,8 +119,8 @@ archive is always verified against the matching upstream SHA-256 file.
 
 ## Core compatibility
 
-Client release **v0.10.0** supports Aether core **v1.5.0 and newer** and defaults
-to **v2.4.0**. The client detects the installed core before starting the
+Client release **v0.11.0** supports Aether core **v1.5.0 and newer** and defaults
+to **v2.5.0**. The client detects the installed core before starting the
 service and before rendering the LuCI form, then applies the matching
 capability profile:
 
@@ -154,6 +154,7 @@ capability profile:
   (`http2_mode`, `fragment_tls`, `ech`, ...), a `gool_peer` hop, and carries
   reverse Tor/Psiphon. Also adds `aether-ctl register`, `tls_verify`, and
   `ech_dns`/`ech_domain`. The `wiw_*` hop options apply to classic gool only.
+- **Core v2.5.0 and newer:** adds HTTP/3 handshake routing and opener selection, modern gool NAT64, comma-separated MASQUE names and an opt-in certificate check override. See the client guide for scope and defaults.
 - **Core v2.4.0 and newer:** adds `masque_sni`, WARP API reachability
   (`api_address`/`api_host`/`api_sni`), TLS fingerprint tuning (`tls_*` and the
   `disable_*`/`enable_*` switches), and the `verified` scan mode (the new name of
@@ -176,7 +177,7 @@ aether-ctl change-version v1.7.0 --start
 aether-ctl change-version v1.9.0 --start
 aether-ctl change-version v2.0.0 --start
 aether-ctl change-version v2.1.0 --start
-aether-ctl change-version v2.4.0 --start
+aether-ctl change-version v2.5.0 --start
 ```
 
 The preserved UCI configuration may contain options unavailable to the

@@ -57,6 +57,17 @@ function loaded(name) {
 
 ['aetherCheckDomain', 'aetherCheckApiAddress', 'aetherCheckTlsList', 'aetherCheckTlsPadding'].forEach(loaded);
 
+accepts('region', 'aetherCheckHandshake', ['DE']);
+accepts('proxy', 'aetherCheckHandshake', ['socks5://127.0.0.1:1080']);
+rejects('bad port', 'aetherCheckHandshake', ['http://localhost:65536']);
+rejects('unsupported scheme', 'aetherCheckHandshake', ['ftp://localhost:80']);
+accepts('countries and prefix', 'aetherCheckNat64', ['NL,GB,64:ff9b::/96']);
+accepts('direct', 'aetherCheckNat64', ['off']);
+rejects('empty entry', 'aetherCheckNat64', ['NL,']);
+rejects('bad prefix length', 'aetherCheckNat64', ['64:ff9b::/64']);
+rejects('bad address', 'aetherCheckNat64', ['1::2::3/96']);
+rejects('unknown country', 'aetherCheckNat64', ['ZZ']);
+
 // --- DNS names (masque_sni, api_host, api_sni, ech_domain) ---------------
 accepts('domain www.cloudflare.com', 'aetherCheckDomain', ['www.cloudflare.com']);
 accepts('domain a-b.example.org', 'aetherCheckDomain', ['a-b.example.org']);

@@ -127,6 +127,15 @@ core_supports_v24() {
 		{ [ "$major" -eq 2 ] 2>/dev/null && [ "$minor" -ge 4 ] 2>/dev/null; }
 }
 
+core_supports_v25() {
+	local version="$1" major minor rest
+	major="${version%%.*}"
+	rest="${version#*.}"
+	minor="${rest%%.*}"
+	[ "$major" -gt 2 ] 2>/dev/null ||
+		{ [ "$major" -eq 2 ] 2>/dev/null && [ "$minor" -ge 5 ] 2>/dev/null; }
+}
+
 # Validate --upstream the way core 2.4 does before it will start:
 # [scheme://][user:pass@]host:port with port 1-65535. Schemes: socks5,
 # socks5h, http. https is accepted only without credentials. Core 2.3 and
@@ -261,6 +270,40 @@ append_tls_options() {
 		config_get val main "$opt" '0'
 		[ "$val" = "1" ] && procd_append_param command "$flag"
 	done
+}
+
+# Call only for generated commands. Keep stored settings across downgrades.
+append_v25_options() {
+	local handshake_via opener nat64 insecure
+	core_supports_v25 "$installed_version" || return 0
+	config_get insecure main insecure '0'
+	if [ "$insecure" = 1 ]; then
+		procd_append_param command --insecure
+	fi
+	if [ "$gool_modern" = 1 ]; then
+		config_get nat64 main nat64 auto
+		case "$nat64" in
+			''|auto) ;;
+			*) procd_append_param command --nat64 "$nat64" ;;
+		esac
+	fi
+	[ "$masque_side" = 1 ] && [ "$http2_mode" != 1 ] &&
+		[ "$tor_mode" != reverse ] && [ "$psiphon_mode" != reverse ] || return 0
+	config_get opener main opener auto
+	case "$opener" in
+		stun|quic-v2|off) procd_append_param command --opener "$opener" ;;
+	esac
+	config_get handshake_via main handshake_via ''
+	if [ -n "$handshake_via" ] && [ "$ip_version" != ipv6 ]; then
+		case "$handshake_via" in
+			*@*)
+				# Keep proxy credentials out of procd, ubus and the command preview.
+				[ "$command" = "$RUNNER" ] || return 1
+				procd_set_param env AETHER_LOAD_HANDSHAKE=1
+				procd_append_param command --h3 ;;
+			*) procd_append_param command --h3 --handshake-via "$handshake_via" ;;
+		esac
+	fi
 }
 
 start_service() {
@@ -608,6 +651,10 @@ start_service() {
 	if [ "$protocol" = "masque" ] || [ "$protocol" = "mim" ] || [ "$gool_modern" -eq 1 ]; then
 		masque_side=1
 	fi
+	append_v25_options || {
+		logger -t aether "Authenticated handshake proxy requires aether-run"
+		return 1
+	}
 	if [ "$masque_side" -eq 1 ]; then
 		[ "$http2_mode" = "1" ] && procd_append_param command --h2
 		[ "$supports_v20" -eq 1 ] && [ "$quic_v2" = "0" ] &&
@@ -616,8 +663,11 @@ start_service() {
 			procd_append_param command --ech "$ech"
 		[ -n "$h2_peer" ] && [ "$http2_mode" = "1" ] &&
 			procd_append_param command --h2-peer "$h2_peer"
-		[ "$supports_v24" -eq 1 ] && [ -n "$masque_sni" ] &&
+		if [ "$supports_v24" -eq 1 ] && [ -n "$masque_sni" ]; then
+			# Older cores accept only one name.
+			core_supports_v25 "$installed_version" || masque_sni="${masque_sni%%,*}"
 			procd_append_param command --masque-sni "$masque_sni"
+		fi
 	fi
 	# Core v2.4 also fragments the WARP API ClientHello on every transport,
 	# so --fragment is useful for wg and the classic gool too. Older cores

@@ -17,7 +17,7 @@ load_fn() {
 }
 
 for fn in core_supports_v16 core_supports_v17 core_supports_v20 core_supports_v21 \
-	core_supports_v23 core_supports_v24 valid_upstream valid_domain valid_hostport valid_api_address \
+	core_supports_v23 core_supports_v24 core_supports_v25 valid_sni_list valid_nat64 valid_upstream valid_domain valid_hostport valid_api_address \
 	valid_exit_loc normalize_exit_loc reverse_capable valid_tls_list valid_tls_padding; do
 	load_fn "$CTL" "$fn"
 done
@@ -54,6 +54,49 @@ t_ok "v2.4.0 v24" core_supports_v24 2.4.0
 t_ok "v2.10.0 v24" core_supports_v24 2.10.0
 t_ok "v3.0.0 v24" core_supports_v24 3.0.0
 t_no "garbage !v24" core_supports_v24 abc
+
+t_ok "2.5 supports new options" core_supports_v25 2.5.0
+t_no "2.4 lacks new options" core_supports_v25 2.4.9
+t_ok "multiple names" valid_sni_list one.example,two.example
+t_no "empty name" valid_sni_list one.example,
+t_no "IP in name list" valid_sni_list one.example,127.0.0.1
+t_ok "mixed NAT64" valid_nat64 NL,GB,64:ff9b::/96
+t_no "invalid NAT64" valid_nat64 NL,GB,
+t_no "invalid prefix" valid_nat64 64:ff9b::/64
+t_no "double compression" valid_nat64 1::2::3/96
+
+# Exercise the generated arguments with mock UCI and procd functions.
+load_fn "$INIT" core_supports_v25
+load_fn "$INIT" append_v25_options
+config_get() {
+	case "$1" in
+		handshake_via) handshake_via="${helper:-DE}" ;;
+		opener) opener=stun ;;
+		nat64) nat64=GB ;;
+		insecure) insecure="$4" ;;
+	esac
+}
+procd_append_param() { shift; printf '%s ' "$@"; }
+installed_version=2.4.0
+gool_modern=1 masque_side=1 http2_mode=0 ip_version=ipv4 tor_mode=off psiphon_mode=off
+t_eq "old core" "" append_v25_options
+installed_version=2.5.0
+t_eq "modern gool" "--nat64 GB --opener stun --h3 --handshake-via DE " append_v25_options
+procd_set_param() { printf '%s ' "$@"; }
+command=/usr/bin/aether-run RUNNER=/usr/bin/aether-run
+helper=socks5://user:pass@localhost:1080
+t_eq "credential-free procd args" "--nat64 GB --opener stun env AETHER_LOAD_HANDSHAKE=1 --h3 " append_v25_options
+command=/usr/bin/aether
+t_no "authenticated proxy without launcher" append_v25_options
+unset helper
+gool_modern=0 ip_version=ipv6
+t_eq "IPv6" "--opener stun " append_v25_options
+ip_version=ipv4 http2_mode=1
+t_eq "HTTP/2" "" append_v25_options
+http2_mode=0 tor_mode=reverse
+t_eq "reverse" "" append_v25_options
+tor_mode=off masque_side=0
+t_eq "WireGuard" "" append_v25_options
 
 # --- upstream validation (ctl and init.d must agree) ------------------
 for fn in valid_upstream init_valid_upstream; do
