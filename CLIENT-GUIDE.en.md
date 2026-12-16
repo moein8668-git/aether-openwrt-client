@@ -271,6 +271,27 @@ Set one hop and the core scans only for the other; set both and no scan runs.
 `auto` (or an empty value) restores the default behaviour where the core scans
 both hops. A named hop is retried on reconnect instead of being replaced.
 
+<a id="tor-psiphon"></a>
+
+## Tor and Psiphon setup and connection checks
+
+Aether 2.5.0 uses [Arti 0.46.0](https://github.com/CluvexStudio/Aether/blob/v2.5.0/aether/Cargo.lock), [Psiphon revision 83aa73b9](https://github.com/CluvexStudio/Aether/blob/v2.5.0/psiphon-build.sh) and [Lyrebird revision fc105a03](https://github.com/CluvexStudio/Aether/blob/v2.5.0/pt-build.sh). The official package updates these components together.
+
+| Goal | Tor Mode | Psiphon Mode |
+| --- | --- | --- |
+| Separate exits through WARP | `tunnel` | `tunnel` |
+| WARP through Tor | `reverse` | `off` or `tunnel` |
+| WARP through Psiphon | `off` or `tunnel` | `reverse` |
+| Psiphon on the main listener | `off` | `only` |
+| Tor on the main listener | `only` | `off` |
+
+Select MASQUE, MIM or modern gool for reverse mode. If you previously saved `only` with the other service enabled, switch the other service off first. LuCI retains hidden settings when you change modes.
+
+- In **Onionoo Relays as Bridges**, choose a policy or type a relay count such as `80`. **Bridge File** separately accepts a file of bridge lines.
+- Tor and Psiphon default to ports `1820` and `1821` respectively. In `only` mode, use the main SOCKS5 listener instead.
+- On core 2.5+, **Initial Psiphon Server Entries** takes the absolute path of a readable, non-empty, unpacked entries file on the router. Leave blank or run `aether-ctl set psiphon_server_entries auto` to clear it.
+- After **Save & Apply** and **Restart**, use **Check Tor IP** or **Check Psiphon IP**. In `reverse` or `only` mode the watchdog allows at least 180 seconds for startup. The Psiphon probe reports the observed IP without certifying the exit network.
+
 ## MASQUE-in-MASQUE, QUIC v2, and Tor (core v2+)
 
 Core v2 adds `mim`, a second MASQUE tunnel inside the first. Set `mim_outer`,
@@ -338,7 +359,7 @@ client from the core archive in `/usr/bin/pt` (installed automatically).
   MASQUE-side carrier (MASQUE, MIM, or modern gool, core forces HTTP/2) and is
   refused for WireGuard and the classic gool.
 - `only` serves Psiphon from the main SOCKS5 listener and does not establish
-  WARP. It cannot be combined with `tor_mode=only`.
+  WARP. It requires `tor_mode=off`.
 
 `psiphon_front` (`auto`/`cdn`/`direct`) maps to `--psiphon-mode` and is omitted
 when `auto`. `psiphon_region` is a two-letter country such as `DE`.

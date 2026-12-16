@@ -302,8 +302,34 @@ PT_BINARY=$(find "$TMP_DIR" -type f -path "*/pt/lyrebird" | head -n1)
 # Release archives also ship third-party licences next to the binary.
 LICENSES_DIR=$(find "$TMP_DIR" -type d -name LICENSES | head -n1)
 
-chmod +x "$BINARY"
-success "Binary: $($BINARY --version 2>&1)"
+# Inspect the unpacked, checksum-verified release before stopping a working service.
+check_transport_bundle() {
+    local binary="$1" directory="$2" tag="$3" help flag helper
+    case "$tag" in
+        v1.*|v2.0.*|v2.1.*|v2.2.*|v2.3.*|v2.4.*) return 0 ;;
+    esac
+    for helper in lyrebird psiphon-tunnel-core; do
+        if [ -z "$directory" ] || [ ! -f "$directory/$helper" ] || [ ! -s "$directory/$helper" ]; then
+            error "Incomplete $tag archive: missing pt/$helper"
+            return 1
+        fi
+    done
+    help=$("$binary" --help 2>&1) || return 1
+    for flag in --tor-reverse --tor-pt-dir --psiphon-reverse --psiphon-bin --psiphon-server-entries; do
+        printf '%s\n' "$help" | grep -Fq -e "$flag " || {
+            error "$tag does not advertise $flag"
+            return 1
+        }
+    done
+}
+
+chmod +x "$BINARY" || exit 1
+binary_version=$("$BINARY" --version 2>&1) || {
+    error "Cannot run $ARCHIVE on this device"
+    exit 1
+}
+check_transport_bundle "$BINARY" "$PT_DIR" "$TAG_NAME" || exit 1
+success "Binary: $binary_version"
 
 # --- Ask about curl ---
 if [ "$SKIP_CURL" -eq 0 ] && [ "$NON_INTERACTIVE" -eq 1 ]; then

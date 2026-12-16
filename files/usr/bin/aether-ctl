@@ -728,6 +728,10 @@ do_show() {
 			[ -n "$psiphon_http" ] && log_key "Psiphon HTTP" "$psiphon_http"
 			[ -n "$psiphon_front" ] && [ "$psiphon_front" != "auto" ] &&
 				log_key "Psiphon Front" "$psiphon_front"
+			if core_supports_v25 "$installed_version"; then
+				local entries="$(uci_get psiphon_server_entries)"
+				[ -n "$entries" ] && log_key "Psiphon Server Entries" "$entries"
+			fi
 			[ -n "$psiphon_region" ] && log_key "Psiphon Region" "$psiphon_region"
 		fi
 		log_key "Stats Log" "$([ "$stats" = "1" ] && echo "on" || echo "off")"
@@ -1090,6 +1094,15 @@ do_check_ip() {
 	return 1
 }
 
+carrier_probe_address() {
+	case "$1" in
+		'') echo "127.0.0.1:$2" ;;
+		0.0.0.0:*) echo "127.0.0.1:${1##*:}" ;;
+		'[::]:'*) echo "[::1]:${1##*:}" ;;
+		*) echo "$1" ;;
+	esac
+}
+
 do_check_tor() {
 	# Tor exit check via the Tor SOCKS listener (default 127.0.0.1:1820).
 	# In tor-only mode the main SOCKS listener itself is Tor.
@@ -1108,7 +1121,8 @@ do_check_tor() {
 			return 1
 		fi
 		case " $custom " in
-			*" --tor-only "*) socks=$(manual_opt "$custom" --bind) ;;
+			*" --tor-only "*) socks=$(manual_opt "$custom" --bind)
+				[ -n "$socks" ] || socks=127.0.0.1:1819 ;;
 			*) socks=$(manual_opt "$custom" --tor-bind) ;;
 		esac
 	else
@@ -1121,13 +1135,13 @@ do_check_tor() {
 		esac
 		if [ "$tor_mode" = "only" ]; then
 			socks=$(uci_get socks_listen)
+			[ -n "$socks" ] || socks=127.0.0.1:1819
 		else
 			socks=$(uci_get tor_bind)
 		fi
 	fi
 	# Always use 127.0.0.1 for local test even if UCI has 0.0.0.0
-	socks=$(echo "$socks" | sed 's/0\.0\.0\.0/127.0.0.1/')
-	[ -z "$socks" ] && socks="127.0.0.1:1820"
+	socks="$(carrier_probe_address "$socks" 1820)"
 
 	if ! command -v curl >/dev/null 2>&1; then
 		log_err "curl not found. Install curl using your package manager."
@@ -1191,7 +1205,8 @@ do_check_psiphon() {
 			return 1
 		fi
 		case " $custom " in
-			*" --psiphon-only "*) socks=$(manual_opt "$custom" --bind) ;;
+			*" --psiphon-only "*) socks=$(manual_opt "$custom" --bind)
+				[ -n "$socks" ] || socks=127.0.0.1:1819 ;;
 			*) socks=$(manual_opt "$custom" --psiphon-bind) ;;
 		esac
 	else
@@ -1204,12 +1219,12 @@ do_check_psiphon() {
 		esac
 		if [ "$psiphon_mode" = "only" ]; then
 			socks=$(uci_get socks_listen)
+			[ -n "$socks" ] || socks=127.0.0.1:1819
 		else
 			socks=$(uci_get psiphon_bind)
 		fi
 	fi
-	socks=$(echo "$socks" | sed 's/0\.0\.0\.0/127.0.0.1/')
-	[ -z "$socks" ] && socks="127.0.0.1:1821"
+	socks="$(carrier_probe_address "$socks" 1821)"
 
 	if ! command -v curl >/dev/null 2>&1; then
 		log_err "curl not found. Install curl using your package manager."
@@ -1351,6 +1366,7 @@ do_set() {
 		echo "  psiphon_bind        ip:port (v2.1.0+)"
 		echo "  psiphon_http        ip:port HTTP CONNECT for Psiphon (v2.1.0+; 'auto' clears)"
 		echo "  psiphon_front       auto/cdn/direct (v2.1.0+)"
+		echo "  psiphon_server_entries  absolute path to initial server entries (v2.5+, auto clears)"
 		echo "  psiphon_region      two-letter country (v2.1.0+; 'auto' clears)"
 		echo "  psiphon_dir         state directory path (v2.1.0+)"
 		echo "  stats               0/1 (v2.1.0+ syslog traffic/uptime)"
@@ -1431,7 +1447,7 @@ do_set() {
 
 	if ! core_supports_v25 "$installed_version"; then
 		case "$key:$value" in
-			handshake_via:*|opener:*|nat64:*|insecure:*|masque_sni:*,*)
+			psiphon_server_entries:*|handshake_via:*|opener:*|nat64:*|insecure:*|masque_sni:*,*)
 				log_err "$key requires Aether core v2.5.0 or newer"
 				return 1 ;;
 		esac
@@ -1639,18 +1655,9 @@ do_set() {
 					return 1
 				fi
 			fi
-			if [ "$value" = "only" ]; then
-				proto_psiphon=$(uci_get psiphon_mode)
-				if [ "$proto_psiphon" = "only" ]; then
-					log_err "tor_mode=only cannot be combined with psiphon_mode=only"
-					return 1
-				fi
-			fi ;;
+			;;
 		tor_bind)
-			case "$value" in
-				*.*:*) ;;
-				*) log_err "Invalid tor_bind: $value (use ip:port)"; return 1 ;;
-			esac ;;
+			valid_hostport "$value" || { log_err "Invalid tor_bind: $value (use ip:port)"; return 1; } ;;
 		tor_dir)
 			case "$value" in
 				''|/*) ;;
@@ -1674,8 +1681,7 @@ do_set() {
 		tor_http)
 			case "$value" in
 				auto) value="" ;;
-				*.*:*) ;;
-				*) log_err "Invalid tor_http: $value (use ip:port or auto)"; return 1 ;;
+				*) valid_hostport "$value" || { log_err "Invalid tor_http: $value (use ip:port or auto)"; return 1; } ;;
 			esac ;;
 		exit_loc)
 			valid_exit_loc "$value" || {
@@ -1692,26 +1698,25 @@ do_set() {
 					return 1
 				fi
 			fi
-			if [ "$value" = "only" ]; then
-				proto_tor=$(uci_get tor_mode)
-				if [ "$proto_tor" = "only" ]; then
-					log_err "psiphon_mode=only cannot be combined with tor_mode=only"
-					return 1
-				fi
-			fi ;;
+			;;
 		psiphon_bind)
-			case "$value" in
-				*.*:*) ;;
-				*) log_err "Invalid psiphon_bind: $value (use ip:port)"; return 1 ;;
-			esac ;;
+			valid_hostport "$value" || { log_err "Invalid psiphon_bind: $value (use ip:port)"; return 1; } ;;
 		psiphon_http)
 			case "$value" in
 				auto) value="" ;;
-				*.*:*) ;;
-				*) log_err "Invalid psiphon_http: $value (use ip:port or auto)"; return 1 ;;
+				*) valid_hostport "$value" || { log_err "Invalid psiphon_http: $value (use ip:port or auto)"; return 1; } ;;
 			esac ;;
 		psiphon_front)
 			case "$value" in auto|cdn|direct) ;; *) log_err "Invalid psiphon_front: use auto/cdn/direct"; return 1 ;; esac ;;
+		psiphon_server_entries)
+			case "$value" in
+				auto) value="" ;;
+				/*) [ -f "$value" ] && [ -s "$value" ] && [ -r "$value" ] || {
+					log_err "Psiphon server entries file is missing, empty or unreadable"
+					return 1
+				} ;;
+				*) log_err "Use an absolute server entries file path or auto"; return 1 ;;
+			esac ;;
 		psiphon_region)
 			case "$value" in
 				auto) value="" ;;
@@ -1753,6 +1758,19 @@ do_set() {
 			;;
 	esac
 
+	if [ "$key" = tor_mode ] || [ "$key" = psiphon_mode ]; then
+		if core_supports_v21 "$installed_version"; then
+			proto_tor="$(uci_get tor_mode)"
+			proto_psiphon="$(uci_get psiphon_mode)"
+			if [ "$key" = tor_mode ]; then proto_tor="$value"; else proto_psiphon="$value"; fi
+			case "${proto_tor:-off}:${proto_psiphon:-off}" in
+				off:*|*:off) ;;
+				only:only) log_err "psiphon_mode=only cannot be combined with tor_mode=only"; return 1 ;;
+				only:*|*:only) log_err "Standalone mode requires the other service to be off"; return 1 ;;
+				reverse:reverse) log_err "Only one of Tor and Psiphon can use reverse mode"; return 1 ;;
+			esac
+		fi
+	fi
 	case "$key" in
 		handshake_via|upstream_proxy|peer|mim_outer|mim_peers)
 			if [ -n "$value" ] && core_supports_v25 "$installed_version"; then

@@ -124,11 +124,14 @@ t_no "trailing hyphen in SNI" valid_sni_list one.example,two.example-
 test_set_proxy() (
 	load_fn "$CTL" do_set
 	load_fn "$CTL" check_handshake_edit
+	load_fn "$CTL" reverse_protocol_ok
 	core_version() { echo 2.5.0; }
 	core_is_v15() { return 1; }
 	uci_get() {
 		case "$1" in
 			handshake_via) echo "$saved_via" ;;
+			tor_mode) echo "$saved_tor" ;;
+			psiphon_mode) echo "$saved_psi" ;;
 			upstream_proxy) echo "$saved_upstream" ;;
 		esac
 	}
@@ -147,6 +150,16 @@ t_no "reject upstream with helper proxy" test_set_proxy upstream_proxy http://lo
 t_no "reject fixed IPv6 peer with helper" test_set_proxy peer '[2001:db8::1]:443'
 t_ok "accept IPv4 peer with helper" test_set_proxy peer '192.0.2.1:443'
 t_ok "clear helper" test_set_proxy handshake_via auto
+
+saved_tor=reverse
+t_no "CLI reject double reverse" test_set_proxy psiphon_mode reverse
+t_ok "CLI allow reverse with tunnel" test_set_proxy psiphon_mode tunnel
+saved_tor='' saved_psi=only
+t_no "CLI reject tunnel with standalone" test_set_proxy tor_mode tunnel
+t_ok "CLI disable Tor with standalone" test_set_proxy tor_mode off
+t_no "CLI invalid Tor port" test_set_proxy tor_bind 127.0.0.1:0
+t_ok "CLI IPv6 Psiphon listener" test_set_proxy psiphon_bind '[::1]:1821'
+t_no "CLI Psiphon port overflow" test_set_proxy psiphon_http 127.0.0.1:65536
 
 # --- upstream validation (ctl and init.d must agree) ------------------
 for fn in valid_upstream init_valid_upstream; do
@@ -276,6 +289,94 @@ t_no "padding too big" valid_tls_padding 65536
 t_no "padding text" valid_tls_padding abc
 t_no "padding empty" valid_tls_padding ''
 t_no "padding space" valid_tls_padding '6000 '
+
+# Carrier startup, bundled clients and listener selection.
+load_fn "$CTL" carrier_probe_address
+load_fn "$WD" carrier_grace
+load_fn "$INSTALL" check_transport_bundle
+load_fn "$INIT" append_bundled_transports
+t_eq "Tor wildcard listener" 127.0.0.1:1820 carrier_probe_address 0.0.0.0:1820 1820
+t_eq "Psiphon IPv6 wildcard" '[::1]:1821' carrier_probe_address '[::]:1821' 1821
+t_eq "preserve explicit listener" 10.0.0.10:1080 carrier_probe_address 10.0.0.10:1080 1820
+t_eq "slow Tor start" 180 carrier_grace 60 generated reverse off
+t_eq "Psiphon standalone" 180 carrier_grace 120 generated off only
+t_eq "respect longer grace" 300 carrier_grace 300 generated only off
+t_eq "respect manual grace" 90 carrier_grace 90 manual only off
+t_eq "unchanged WARP grace" 90 carrier_grace 90 generated tunnel tunnel
+
+bundle="$(mktemp -d)" || exit 1
+error() { echo "$*" >&2; }
+mock_help() { echo "--tor-reverse --tor-pt-dir --psiphon-reverse --psiphon-bin --psiphon-server-entries <file>"; }
+t_ok "legacy archive" check_transport_bundle false '' v1.9.0
+t_no "missing transports" check_transport_bundle mock_help '' v2.5.0
+echo test > "$bundle/lyrebird"
+t_no "missing console client" check_transport_bundle mock_help "$bundle" v2.5.0
+echo test > "$bundle/psiphon-tunnel-core"
+chmod +x "$bundle"/*
+t_no "unsupported help" check_transport_bundle true "$bundle" v2.5.0
+t_ok "complete bundle" check_transport_bundle mock_help "$bundle" v2.5.0
+tor_mode=tunnel psiphon_mode=reverse handshake_via='' psiphon_server_entries="$bundle/entries"
+echo test > "$psiphon_server_entries"
+installed_version=2.4.0
+t_eq "older releases use discovery" "" append_bundled_transports "$bundle"
+installed_version=2.5.0
+t_eq "paired helpers" "--tor-pt-dir $bundle --psiphon-server-entries $bundle/entries --psiphon-bin $bundle/psiphon-tunnel-core " append_bundled_transports "$bundle"
+tor_mode=off psiphon_mode=off handshake_via=DE reverse_ok=1
+t_eq "handshake-only Psiphon" "--psiphon-bin $bundle/psiphon-tunnel-core " append_bundled_transports "$bundle"
+handshake_via=''
+t_eq "both disabled" "" append_bundled_transports "$bundle"
+
+# Run the actual service builder with no router filesystem or network access.
+carrier_command() (
+	. "$INIT"
+	test_tor="$1" test_psi="$2" test_proto="$3" test_ver="$4" test_entries="$5"
+	core_version() { echo "$test_ver"; }
+	config_load() { :; }
+	config_get() {
+		local setting="$4"
+		case "$3" in
+			tor_mode) setting="$test_tor" ;;
+			psiphon_mode) setting="$test_psi" ;;
+			protocol) setting="$test_proto" ;;
+			config_path) setting="$bundle/test.toml" ;;
+			psiphon_server_entries) setting="$test_entries" ;;
+			tor_relays) setting=80 ;;
+			psiphon_region) setting=DE ;;
+			psiphon_front) setting=cdn ;;
+		esac
+		export "$1=$setting"
+	}
+	config_get_bool() { config_get "$@"; }
+	sanitize_identity_file() { :; }
+	fix_tor_state_owners() { :; }
+	procd_open_instance() { :; }
+	procd_close_instance() { :; }
+	procd_set_param() { :; }
+	finish_service_instances() { :; }
+	start_service
+)
+carrier_flags() {
+	local result
+	result="$(carrier_command "$1" "$2" "$3" "$4" "$5")" || return 1
+	case " $result " in *" $6 "*) ;; *) return 1 ;; esac
+	[ -z "$7" ] || case " $result " in *" $7 "*) return 1 ;; *) return 0 ;; esac
+}
+t_no "double reverse" carrier_command reverse reverse masque 2.5.0
+t_no "standalone and tunnel" carrier_command only tunnel masque 2.5.0
+t_no "reverse and standalone" carrier_command reverse only mim 2.5.0
+t_no "double only" carrier_command only only masque 2.5.0
+t_no "WG reverse" carrier_command reverse off wg 2.5.0
+t_no "missing entries" carrier_command off only masque 2.5.0 "$bundle/missing"
+t_ok "Tor reverse MIM" carrier_flags reverse tunnel mim 2.5.0 '' --tor-reverse --handshake-via
+t_ok "Psiphon reverse modern gool" carrier_flags tunnel reverse gool 2.5.0 '' --psiphon-reverse --gool-classic
+t_ok "Tor relay count" carrier_flags tunnel off masque 2.5.0 '' '--tor-relays 80'
+t_ok "Tor only" carrier_flags only off masque 2.5.0 '' --tor-only --tor-bind
+t_ok "Psiphon only" carrier_flags off only masque 2.5.0 '' --psiphon-only --psiphon-bind
+t_ok "Psiphon fronting" carrier_flags off tunnel masque 2.5.0 '' '--psiphon-mode cdn'
+t_ok "start from entries" carrier_flags off tunnel masque 2.5.0 "$bundle/entries" "--psiphon-server-entries $bundle/entries"
+t_ok "downgrade ignores new setting" carrier_flags off tunnel masque 2.4.0 "$bundle/missing" --psiphon --psiphon-server-entries
+t_ok "2.0 ignores Psiphon" carrier_flags tunnel tunnel masque 2.0.0 '' --tor --psiphon
+rm -rf "$bundle"
 
 # --- installer HTTPS hint (wrong router clock) --------------------------
 HINT_DIR="/tmp/aether-hint-test.$$"

@@ -127,6 +127,29 @@ function aetherCoreSupportsV25(version) {
 	return !!m && (Number(m[1]) > 2 || (Number(m[1]) === 2 && Number(m[2]) >= 5));
 }
 
+function aetherCheckCarriers(tor, psi, protocol) {
+	if ((tor === 'only' && psi && psi !== 'off') || (psi === 'only' && tor && tor !== 'off'))
+		return 'Standalone mode requires the other service to be off.';
+	if (tor === 'reverse' && psi === 'reverse')
+		return 'Only one of Tor and Psiphon can use ' + tor + ' mode at a time.';
+	if ((tor === 'reverse' || psi === 'reverse') &&
+	    ['masque', 'mim', 'gool-modern'].indexOf(protocol) < 0)
+		return 'Reverse mode needs MASQUE, MIM or modern gool.';
+	return true;
+}
+
+function aetherCheckRelayCount(value) {
+	return /^(auto|only|off|[0-9]+)$/.test(value) || 'Choose a relay policy or enter a relay count.';
+}
+
+function aetherCheckRegion(value) {
+	return !value || /^[a-z]{2}$/i.test(value) || 'Use a two-letter country code such as DE.';
+}
+
+function aetherCheckFilePath(value) {
+	return !value || /^\/[^\r\n]+$/.test(value) || 'Use an absolute path on the router.';
+}
+
 function aetherCheckHandshake(value, settings) {
 	if (value && settings && settings.active) {
 		if (settings.upstream && value.indexOf('://') >= 0)
@@ -395,7 +418,7 @@ function getServiceStatus() {
 				var instances = res.aether.instances || {};
 				var inst = instances.core || instances.instance1;
 				if (!inst) {
-					var names = Object.keys(instances);
+					var names = Object.keys(instances).filter(function(name) { return name !== 'watchdog'; });
 					inst = names.length ? instances[names[0]] : null;
 				}
 				if (!inst)
@@ -785,8 +808,8 @@ return view.extend({
 				} else if (st.torMode === 'only') {
 					row('Tor', 'Enabled (Tor only, no WARP tunnel)');
 				} else {
-					var torAddr = String(st.torBind || '127.0.0.1:1820').replace(/0\.0\.0\.0/, '127.0.0.1');
-					row('Tor', E('span', {}, ['Enabled at ', E('code', {}, torAddr)]));
+					var torAddr = String(st.torBind || '127.0.0.1:1820').replace(/^0\.0\.0\.0:/, '127.0.0.1:').replace(/^\[::\]:/, '[::1]:');
+					row('Tor', E('span', {}, ['Enabled at ', E('code', {}, torAddr), st.torMode === 'reverse' ? ' (reverse)' : ' (tunnel)']));
 				}
 			} else {
 				row('Tor', 'Needs core v2.0+');
@@ -798,8 +821,8 @@ return view.extend({
 				} else if (st.psiphonMode === 'only') {
 					row('Psiphon', 'Enabled (Psiphon only, no WARP tunnel)');
 				} else {
-					var psiAddr = String(st.psiphonBind || '127.0.0.1:1821').replace(/0\.0\.0\.0/, '127.0.0.1');
-					row('Psiphon', E('span', {}, ['Enabled at ', E('code', {}, psiAddr)]));
+					var psiAddr = String(st.psiphonBind || '127.0.0.1:1821').replace(/^0\.0\.0\.0:/, '127.0.0.1:').replace(/^\[::\]:/, '[::1]:');
+					row('Psiphon', E('span', {}, ['Enabled at ', E('code', {}, psiAddr), st.psiphonMode === 'reverse' ? ' (reverse)' : ' (tunnel)']));
 				}
 				if (st.exitLoc && st.exitLoc !== 'off' && st.exitLoc !== 'auto')
 					row('Exit Policy', st.exitLoc);
@@ -1115,6 +1138,17 @@ return view.extend({
 			var protocolOpt = o;
 			var masqueOptionOpts = [];
 			var goolModeOpt = null;
+
+			function validateCarrierModes(section_id) {
+				function field(name) {
+					var opt = (m.lookupOption(name, section_id) || [])[0];
+					return opt ? opt.formvalue(section_id) : null;
+				}
+				if (field('command_mode') === 'manual')
+					return true;
+				return aetherCheckCarriers(field('tor_mode'), field('psiphon_mode'),
+					currentEffectiveProto(section_id));
+			}
 
 			/* Effective profile/option family for the values currently on screen. */
 			function currentEffectiveProto(section_id) {
@@ -1685,21 +1719,26 @@ return view.extend({
 				o.depends('protocol', 'mim');
 
 				s = m.section(form.NamedSection, 'main', 'aether', 'Tor (Core v2)');
-				o = s.option(form.ListValue, 'tor_mode', 'Tor Mode');
+				o = s.option(form.ListValue, 'tor_mode', 'Tor Mode',
+					'Tor uses the embedded Arti client. Only mode uses the main SOCKS5 listener. Reverse uses HTTP/2 and cannot run alongside Psiphon reverse.');
 				o.value('off', 'Off');
 				o.value('tunnel', 'Tor through WARP');
-				o.value('reverse', supportsV23 ? 'WARP through Tor (MASQUE or modern gool)' : 'WARP through Tor (MASQUE only)');
+				o.value('reverse', supportsV23 ? 'WARP through Tor (MASQUE, MIM or modern gool)' : 'WARP through Tor (MASQUE or MIM)');
 				o.value('only', 'Tor only (no WARP tunnel)');
 				o.default = 'off';
+				o.validate = validateCarrierModes;
 
 				o = s.option(form.Value, 'tor_bind', 'Tor SOCKS5 Listen Address');
 				o.default = '127.0.0.1:1820';
 				o.datatype = 'ipaddrport';
+				o.retain = true;
 				o.depends('tor_mode', 'tunnel');
 				o.depends('tor_mode', 'reverse');
 
 				o = s.option(form.Value, 'tor_dir', 'Tor State Directory');
+				o.validate = function(section_id, value) { return aetherCheckFilePath(value); };
 				o.rmempty = true;
+				o.retain = true;
 				o.depends('tor_mode', /^(tunnel|reverse|only)$/);
 
 				o = s.option(form.ListValue, 'tor_bridges', 'Tor Bridge Policy');
@@ -1707,32 +1746,39 @@ return view.extend({
 				o.value('on', 'Use bridges immediately');
 				o.value('off', 'Never use bridges');
 				o.default = 'auto';
+				o.retain = true;
 				o.depends('tor_mode', /^(tunnel|reverse|only)$/);
 
 				if (supportsV21) {
-					o = s.option(form.ListValue, 'tor_relays', 'Onionoo Relays as Bridges',
-						'Core v2.1 fetches bridgedb through the WARP tunnel when Tor rides inside it. Onionoo lists thousands of running relays as a second pool.');
+					o = s.option(form.Value, 'tor_relays', 'Onionoo Relays as Bridges',
+						'Choose a policy or enter a relay count such as 80. Auto combines Onionoo with BridgeDB.');
+					o.validate = function(section_id, value) { return aetherCheckRelayCount(value); };
 					o.value('auto', 'Automatic (alongside bridgedb)');
 					o.value('only', 'Onionoo relays only');
 					o.value('off', 'Do not use onionoo relays');
 					o.default = 'auto';
+					o.retain = true;
 					o.depends('tor_mode', /^(tunnel|reverse|only)$/);
 
 					o = s.option(form.ListValue, 'tor_relay_ports', 'Relay Ports');
 					o.value('web', '80 and 443 only (default)');
 					o.value('any', 'Any port except Tor defaults');
 					o.default = 'web';
+					o.retain = true;
 					o.depends('tor_mode', /^(tunnel|reverse|only)$/);
 
 					o = s.option(form.Value, 'tor_bridge_file', 'Bridge File',
 						'Absolute path to torrc-style bridge lines. Leave empty to skip.');
+					o.validate = function(section_id, value) { return aetherCheckFilePath(value); };
 					o.rmempty = true;
+					o.retain = true;
 					o.depends('tor_mode', /^(tunnel|reverse|only)$/);
 
 					o = s.option(form.Value, 'tor_http', 'Tor HTTP CONNECT',
 						'Optional ip:port for an HTTP CONNECT listener on the Tor exit. Leave empty to disable.');
 					o.datatype = 'ipaddrport';
 					o.rmempty = true;
+					o.retain = true;
 					o.depends('tor_mode', /^(tunnel|reverse|only)$/);
 				}
 			}
@@ -1740,16 +1786,18 @@ return view.extend({
 			if (supportsV21) {
 				s = m.section(form.NamedSection, 'main', 'aether', 'Psiphon (Core v2.1)');
 				o = s.option(form.ListValue, 'psiphon_mode', 'Psiphon Mode',
-					'Needs the psiphon-tunnel-core binary in /usr/bin/pt (installed from the core archive). Reverse forces MASQUE HTTP/2.');
+					'Uses the Psiphon client bundled with Aether. Only mode uses the main SOCKS5 listener. Reverse uses HTTP/2 and cannot run alongside Tor reverse.');
 				o.value('off', 'Off');
 				o.value('tunnel', 'Psiphon through WARP');
-				o.value('reverse', supportsV23 ? 'WARP through Psiphon (MASQUE or modern gool)' : 'WARP through Psiphon (MASQUE only)');
+				o.value('reverse', supportsV23 ? 'WARP through Psiphon (MASQUE, MIM or modern gool)' : 'WARP through Psiphon (MASQUE or MIM)');
 				o.value('only', 'Psiphon only (no WARP tunnel)');
 				o.default = 'off';
+				o.validate = validateCarrierModes;
 
 				o = s.option(form.Value, 'psiphon_bind', 'Psiphon SOCKS5 Listen Address');
 				o.default = '127.0.0.1:1821';
 				o.datatype = 'ipaddrport';
+				o.retain = true;
 				o.depends('psiphon_mode', 'tunnel');
 				o.depends('psiphon_mode', 'reverse');
 
@@ -1757,6 +1805,7 @@ return view.extend({
 					'Optional ip:port for an HTTP CONNECT listener on the Psiphon exit.');
 				o.datatype = 'ipaddrport';
 				o.rmempty = true;
+				o.retain = true;
 				o.depends('psiphon_mode', /^(tunnel|reverse|only)$/);
 
 				o = s.option(form.ListValue, 'psiphon_front', 'Psiphon Fronting');
@@ -1764,15 +1813,29 @@ return view.extend({
 				o.value('cdn', 'CDN meek fronting only');
 				o.value('direct', 'Direct, no fronting');
 				o.default = 'auto';
+				o.retain = true;
 				o.depends('psiphon_mode', /^(tunnel|reverse|only)$/);
 
 				o = s.option(form.Value, 'psiphon_region', 'Psiphon Exit Country',
 					'Two-letter code such as DE. Leave empty for any exit.');
+				o.validate = function(section_id, value) { return aetherCheckRegion(value); };
 				o.rmempty = true;
+				o.retain = true;
 				o.depends('psiphon_mode', /^(tunnel|reverse|only)$/);
 
+				if (supportsV25) {
+					o = s.option(form.Value, 'psiphon_server_entries', 'Initial Psiphon Server Entries',
+						'Optional absolute path to an unpacked server entries file on the router. Psiphon merges downloaded entries with this list.');
+					o.rmempty = true;
+					o.validate = function(section_id, value) { return aetherCheckFilePath(value); };
+					o.retain = true;
+					o.depends('psiphon_mode', /^(tunnel|reverse|only)$/);
+				}
+
 				o = s.option(form.Value, 'psiphon_dir', 'Psiphon State Directory');
+				o.validate = function(section_id, value) { return aetherCheckFilePath(value); };
 				o.rmempty = true;
+				o.retain = true;
 				o.depends('psiphon_mode', /^(tunnel|reverse|only)$/);
 			}
 			s = m.section(form.NamedSection, 'main', 'aether', 'Custom Command',

@@ -342,6 +342,59 @@ append_v25_options() {
 	fi
 }
 
+# Validate generated settings before procd receives a partial command.
+check_carriers() {
+	[ "$supports_v20" = 1 ] || return 0
+	local psi=off
+	[ "$supports_v21" = 1 ] && psi="$psiphon_mode"
+	case "$tor_mode:$psi" in
+		only:off|only:|off:only|:only) ;;
+		only:*|*:only)
+			logger -t aether "Standalone mode requires the other service to be off"
+			return 1 ;;
+		reverse:reverse)
+			logger -t aether "Tor and Psiphon cannot both use reverse mode"
+			return 1 ;;
+		reverse:*|*:reverse)
+			[ "$reverse_ok" = 1 ] || {
+				logger -t aether "Reverse mode needs MASQUE, MIM or modern gool"
+				return 1
+			} ;;
+	esac
+	if [ "$psi" != off ] && [ -n "$psi" ] && [ -n "$psiphon_server_entries" ] &&
+	   core_supports_v25 "$installed_version"; then
+		case "$psiphon_server_entries" in
+			/*) [ -f "$psiphon_server_entries" ] && [ -r "$psiphon_server_entries" ] &&
+				[ -s "$psiphon_server_entries" ] && return 0 ;;
+		esac
+		logger -t aether "Psiphon server entries must be a readable, non-empty file with an absolute path"
+		return 1
+	fi
+	return 0
+}
+
+append_bundled_transports() {
+	core_supports_v25 "$installed_version" || return 0
+	local pt="$1" need_psi=0
+	case "$tor_mode" in
+		tunnel|reverse|only)
+			[ -x "$pt/lyrebird" ] && procd_append_param command --tor-pt-dir "$pt" ;;
+	esac
+	case "$psiphon_mode" in
+		tunnel|reverse|only)
+			need_psi=1
+			[ -n "$psiphon_server_entries" ] &&
+				procd_append_param command --psiphon-server-entries "$psiphon_server_entries" ;;
+	esac
+	case "$handshake_via" in
+		[A-Za-z][A-Za-z]) [ "$ip_version" != ipv6 ] && h3_options_active && need_psi=1 ;;
+	esac
+	# Prefer the matched release over an older console client elsewhere on PATH.
+	if [ "$need_psi" = 1 ] && [ -x "$pt/psiphon-tunnel-core" ]; then
+		procd_append_param command --psiphon-bin "$pt/psiphon-tunnel-core"
+	fi
+}
+
 start_service() {
 	config_load aether
 
@@ -449,6 +502,8 @@ start_service() {
 	config_get psiphon_http main psiphon_http ''
 	config_get psiphon_front main psiphon_front 'auto'
 	config_get psiphon_region main psiphon_region ''
+	local psiphon_server_entries
+	config_get psiphon_server_entries main psiphon_server_entries ''
 	config_get psiphon_dir main psiphon_dir ''
 	config_get stats main stats '0'
 	config_get stats_secs main stats_secs '60'
@@ -524,10 +579,12 @@ start_service() {
 		return 1
 	fi
 
-	if core_supports_v25 "$installed_version" &&
-	   { [ "$command_mode" != manual ] || [ -z "$custom_command" ]; }; then
-		config_get handshake_via main handshake_via ''
-		check_handshake || return 1
+	if [ "$command_mode" != manual ] || [ -z "$custom_command" ]; then
+		check_carriers || return 1
+		if core_supports_v25 "$installed_version"; then
+			config_get handshake_via main handshake_via ''
+			check_handshake || return 1
+		fi
 	fi
 
 	mkdir -p "$(dirname "$config_path")" 2>/dev/null
@@ -691,6 +748,7 @@ start_service() {
 	# MASQUE-side options also apply to modern gool, whose outer hop is MASQUE.
 	local masque_side="$reverse_ok"
 	append_v25_options
+	append_bundled_transports /usr/bin/pt
 	if [ "$masque_side" -eq 1 ]; then
 		[ "$http2_mode" = "1" ] && procd_append_param command --h2
 		[ "$supports_v20" -eq 1 ] && [ "$quic_v2" = "0" ] &&
@@ -809,11 +867,6 @@ start_service() {
 		[ "$stats" = "1" ] && procd_append_param command --stats
 		if [ "$stats" = "1" ] && [ -n "$stats_secs" ] && [ "$stats_secs" != "60" ]; then
 			procd_append_param command --stats-secs "$stats_secs"
-		fi
-		if [ "$tor_mode" = "only" ] && [ "$psiphon_mode" = "only" ]; then
-			logger -t aether "ERROR: tor_mode=only and psiphon_mode=only cannot both be set"
-			procd_close_instance
-			return 1
 		fi
 		case "$psiphon_mode" in
 			off|'') ;;

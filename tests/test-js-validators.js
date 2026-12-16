@@ -57,6 +57,24 @@ function loaded(name) {
 
 ['aetherCheckDomain', 'aetherCheckApiAddress', 'aetherCheckTlsList', 'aetherCheckTlsPadding'].forEach(loaded);
 
+for (const protocol of ['masque', 'mim', 'gool-modern']) {
+	accepts(protocol + ' Tor reverse', 'aetherCheckCarriers', ['reverse', 'tunnel', protocol]);
+	accepts(protocol + ' Psiphon reverse', 'aetherCheckCarriers', ['tunnel', 'reverse', protocol]);
+}
+rejects('two reverse carriers', 'aetherCheckCarriers', ['reverse', 'reverse', 'masque']);
+rejects('standalone Tor and chained Psiphon', 'aetherCheckCarriers', ['only', 'tunnel', 'masque']);
+rejects('standalone Psiphon and reverse Tor', 'aetherCheckCarriers', ['reverse', 'only', 'mim']);
+accepts('standalone Tor before Psiphon support', 'aetherCheckCarriers', ['only', null, 'wg']);
+rejects('two standalone proxies', 'aetherCheckCarriers', ['only', 'only', 'masque']);
+rejects('classic gool reverse', 'aetherCheckCarriers', ['off', 'reverse', 'gool']);
+rejects('WireGuard reverse', 'aetherCheckCarriers', ['reverse', 'off', 'wg']);
+accepts('relay count', 'aetherCheckRelayCount', ['80']);
+accepts('relay policy', 'aetherCheckRelayCount', ['only']);
+rejects('invalid count', 'aetherCheckRelayCount', ['80x']);
+accepts('country', 'aetherCheckRegion', ['GB']);
+rejects('invalid country', 'aetherCheckRegion', ['GBR']);
+accepts('absolute path', 'aetherCheckFilePath', ['/etc/aether/entries']);
+rejects('relative path', 'aetherCheckFilePath', ['entries']);
 const proxy = 'http://localhost:8080';
 const withUpstream = { active: true, upstream: proxy };
 rejects('two active proxies', 'aetherCheckHandshake', ['socks5://localhost:1080', withUpstream]);

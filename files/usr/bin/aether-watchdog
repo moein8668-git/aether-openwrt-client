@@ -136,6 +136,22 @@ case "$exit_loc" in
 		;;
 esac
 
+# A carrier may still be bootstrapping before the main listener can pass
+# traffic. Psiphon allows 180 seconds and Tor can fall back to bridges.
+carrier_grace() {
+	local grace="$1" mode="$2" tor="$3" psi="$4"
+	if [ "$mode" != manual ]; then
+		case "$tor:$psi" in
+			reverse:*|only:*|*:reverse|*:only)
+				[ "$grace" -ge 180 ] || grace=180 ;;
+		esac
+	fi
+	echo "$grace"
+}
+
+startup_grace="$(carrier_grace "$startup_grace" "$(get_config command_mode)" \
+	"$(get_config tor_mode)" "$(get_config psiphon_mode)")"
+
 socks="$(local_socks_address)"
 if [ -z "$socks" ]; then
 	# Manual mode with no --bind/--socks: the real listener is unknown, so

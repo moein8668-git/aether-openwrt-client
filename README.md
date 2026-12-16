@@ -58,6 +58,12 @@ During install you will be asked:
 - **Service**: procd integration, auto-start on boot
 - **Architecture**: x86_64, arm64, armv7 (musl static builds)
 
+## Updating Tor and Psiphon
+
+The [Aether 2.5.0 release](https://github.com/CluvexStudio/Aether/releases/tag/v2.5.0) embeds the Arti Tor client and supplies Lyrebird and the Psiphon console client in `pt/`. Before stopping the service, the installer checks both files and the required command-line options. Upgrade the complete package for your architecture and omit `--force-config` to keep your settings.
+
+In **Services → Aether**, use `reverse` on only one service. For `only`, switch the other service off. [Configuration and connection checks](CLIENT-GUIDE.en.md#tor-psiphon)
+
 ## Core 2.5 settings in LuCI
 
 Open **Services → Aether** and check the installed core version. These controls require [Aether v2.5.0](https://github.com/CluvexStudio/Aether/releases/tag/v2.5.0) or later. Choose **Generated** under **Command Mode** to use the form settings.
@@ -286,7 +292,7 @@ needed:
 - Zero Trust service-token secrets are kept in the root-only UCI config and redacted from CLI and service command output.
 - Tor (core v2 Tor builds): controls are shown by Core version, but a Core package must also include Tor support. If `:1820` listens but Tor never connects, check `logread -e aether` for filesystem-permission errors — the service repairs `/` and `/etc` ownership/modes automatically on start. Verify with `aether-ctl check-tor` (expect `Tor: true IP: …`). Core v2.1 also fetches bridgedb through the WARP tunnel and can use onionoo relays (`tor_relays`).
 - Exit location (core v2.1): `exit_loc=!IR` refuses Iranian WARP exits before SOCKS opens and rechecks every minute; `off` (or an empty value) stores the literal `off` and disables the check — it is not re-enabled by the `!IR` install default. The watchdog keeps its 180s startup grace floor only while a policy is set.
-- Psiphon (core v2.1): `psiphon_mode` is `off`/`tunnel`/`reverse`/`only`, same shape as Tor. Reverse requires a MASQUE-side carrier (MASQUE, MIM, or modern gool). `only` cannot be combined with `tor_mode=only`. Verify with `aether-ctl check-psiphon`. Needs the Psiphon binary in `/usr/bin/pt`.
+- Psiphon (core v2.1): `psiphon_mode` is `off`/`tunnel`/`reverse`/`only`, same shape as Tor. Reverse requires a MASQUE-side carrier (MASQUE, MIM, or modern gool). Psiphon `only` requires Tor to be off. Verify with `aether-ctl check-psiphon`. Needs the Psiphon binary in `/usr/bin/pt`.
 - Manual command mode bypasses every UCI option (including Tor): paste full commands or bare arguments; a leading `/usr/bin/aether(-run)` is stripped automatically. Probes read the manual binds; `check-tor` refuses fast when `--tor` is absent.
 - See [CLIENT-GUIDE.en.md](CLIENT-GUIDE.en.md) for the settings, protocols,
   watchdog behavior, Zero Trust configuration, and troubleshooting.

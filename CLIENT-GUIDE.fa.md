@@ -258,6 +258,27 @@ aether-ctl set wiw_outer auto   # بازگشت به اسکن خودکار
 مرحله را برمی‌گرداند. مرحله‌ای که دستی تعیین شده در اتصال مجدد دوباره تلاش
 می‌شود و با نود اسکن‌شده جایگزین نمی‌گردد.
 
+<a id="tor-psiphon"></a>
+
+## تنظیم و آزمایش Tor و سایفون
+
+نسخهٔ ۲.۵.۰ از [Arti 0.46.0](https://github.com/CluvexStudio/Aether/blob/v2.5.0/aether/Cargo.lock)، [سایفون با شناسهٔ 83aa73b9](https://github.com/CluvexStudio/Aether/blob/v2.5.0/psiphon-build.sh) و [Lyrebird با شناسهٔ fc105a03](https://github.com/CluvexStudio/Aether/blob/v2.5.0/pt-build.sh) استفاده می‌کند. با نصب بستهٔ رسمی، هر سه با هم به‌روز می‌شوند.
+
+| هدف | Tor Mode | Psiphon Mode |
+| --- | --- | --- |
+| دو خروجی جداگانه از مسیر WARP | `tunnel` | `tunnel` |
+| اتصال WARP از مسیر Tor | `reverse` | `off` یا `tunnel` |
+| اتصال WARP از مسیر سایفون | `off` یا `tunnel` | `reverse` |
+| فقط سایفون روی پورت اصلی | `off` | `only` |
+| فقط Tor روی پورت اصلی | `only` | `off` |
+
+در حالت معکوس، MASQUE، MIM یا gool مدرن را انتخاب کنید. اگر از قبل حالت `only` را با سرویس دوم فعال ذخیره کرده‌اید، ابتدا سرویس دوم را خاموش کنید. تنظیمات پنهان در LuCI حفظ می‌شوند.
+
+- برای Tor در **Onionoo Relays as Bridges** یک سیاست یا تعداد رله مثل `80` وارد کنید. این فیلد با **Bridge File** فرق دارد.
+- سایفون به‌طور پیش‌فرض از پورت `1821` و Tor از `1820` استفاده می‌کند. در حالت `only` پورت اصلی SOCKS5 جایگزین آن‌ها می‌شود.
+- برای سایفون در هستهٔ ۲.۵، در **Initial Psiphon Server Entries** مسیر مطلق فایل اولیهٔ سرورها را روی روتر وارد کنید. فایل باید از حالت فشرده خارج شده، خواندنی و غیرخالی باشد. برای استفاده از تنظیم پیش‌فرض فیلد را خالی بگذارید یا `aether-ctl set psiphon_server_entries auto` را اجرا کنید.
+- پس از **Save & Apply** و **Restart** از **Check Tor IP** یا **Check Psiphon IP** استفاده کنید. در حالت `reverse` یا `only`، ناظر سرویس حداقل ۱۸۰ ثانیه برای شروع صبر می‌کند. نمایش IP سایفون به‌تنهایی هویت شبکهٔ خروجی را تأیید نمی‌کند.
+
 ## MASQUE-in-MASQUE، QUIC v2 و Tor (هسته v2+)
 
 هسته v2 پروتکل `mim`، یعنی یک تونل MASQUE داخل تونل MASQUE دیگر، را اضافه می‌کند.

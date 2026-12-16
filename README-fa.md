@@ -61,6 +61,12 @@ wget -qO /tmp/aether-install.sh https://raw.githubusercontent.com/moein8668-git/
 - **Zero Trust**: اتصال headless به سازمان با Access service token
 - **معماری**: x86_64، arm64، armv7 (باینری‌های استاتیک musl)
 
+## به‌روزرسانی Tor و سایفون
+
+در [بستهٔ رسمی Aether 2.5.0](https://github.com/CluvexStudio/Aether/releases/tag/v2.5.0)، کلاینت Tor با Arti داخل هسته ساخته شده و Lyrebird و سایفون در پوشهٔ `pt/` قرار دارند. نصب‌کننده پیش از توقف سرویس، وجود هر دو فایل و پشتیبانی هسته از گزینه‌های لازم را بررسی می‌کند. برای به‌روزرسانی، بستهٔ کامل همان معماری را نصب کنید و برای حفظ تنظیمات از `--force-config` استفاده نکنید.
+
+در **Services → Aether** حالت `reverse` را فقط برای یکی از دو سرویس انتخاب کنید. اگر `only` را انتخاب می‌کنید، سرویس دیگر را خاموش کنید. [راهنمای تنظیم و آزمایش اتصال](CLIENT-GUIDE.fa.md#tor-psiphon)
+
 ## تنظیمات جدید هستهٔ ۲.۵ در LuCI
 
 در **Services → Aether** نسخهٔ هسته را بررسی کنید. این گزینه‌ها از [Aether v2.5.0](https://github.com/CluvexStudio/Aether/releases/tag/v2.5.0) به بعد در دسترس‌اند. برای استفاده از تنظیمات فرم، **Command Mode** را روی **Generated** بگذارید.
