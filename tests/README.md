@@ -65,3 +65,5 @@ CHROMIUM=/usr/bin/chromium node tests/test-psiphon-luci.js /path/to/luci/modules
 ```
 
 The optional maintenance archives must be named after their versions. The test uses temporary paths and never changes installed transports. The browser test requires Playwright, Chromium and LuCI (tested with openwrt-25.12). All router RPC responses are simulated.
+
+The same commands cover Tor and coexistence with Psiphon. The release test also starts Tor with a documentation-only bridge address and checks deduplication and the unchanged Psiphon profile. The browser suite exercises six Tor tabs, diagnostics and both joint and Psiphon-only saves. The archive test checks Lyrebird replacement without modifying the Psiphon executable. Direct IP comparisons are excluded from automatic network checks.

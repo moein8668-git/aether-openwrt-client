@@ -5,7 +5,7 @@ ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 tmpdir=$(mktemp -d)
 trap 'rm -rf "$tmpdir"' EXIT
 . "$ROOT/files/usr/share/aether/validate.sh"
-sed -n '/^psi_bundle()/,/^case "${1:-}" in/p' "$ROOT/files/usr/bin/aether-ctl" |
+sed -n '/^transport_bundle()/,/^case "${1:-}" in/p' "$ROOT/files/usr/bin/aether-ctl" |
 	sed -e '$d' -e "s|/etc/aether|$tmpdir/etc/aether|g" -e "s|/usr/bin/pt|$tmpdir/pt|g" \
 		-e "s|/usr/share/aether|$tmpdir/share|g" -e 's|/etc/init.d/aether running|false|' >"$tmpdir/functions"
 . "$tmpdir/functions"
@@ -41,11 +41,49 @@ curl() {
 version=2.5.0
 archive="$tmpdir/bad"
 echo bad >"$archive"
-if (set -e; psi_companion repair) >"$tmpdir/out" 2>&1; then fail 'bad checksum'; fi
+if (set -e; transport_companion repair) >"$tmpdir/out" 2>&1; then fail 'bad checksum'; fi
 [ ! -e "$tmpdir/pt/psiphon-tunnel-core" ]
 for archive in "$@"; do
 	version=$(basename "$archive" .tar.gz)
-	psi_companion repair
-	psi_companion check | grep -q 'matches the release'
+	transport_companion repair
+	before=$(sha256sum "$tmpdir/pt/psiphon-tunnel-core")
+	transport_companion repair tor
+	transport_companion check tor | grep -q 'matches the release'
+	[ "$before" = "$(sha256sum "$tmpdir/pt/psiphon-tunnel-core")" ] || fail 'Tor repair modified Psiphon'
+	transport_companion check | grep -q 'matches the release'
 done
+torroot="$tmpdir/etc/aether/aether-tor"
+mkdir -p "$torroot/attempts/direct/cache" "$torroot/state"
+touch "$torroot/attempts/direct/cache/dir.sqlite3" "$torroot/state/keys" "$data/remote_server_list"
+echo obfs4 >"$torroot/bridges-worked.txt"
+running=1
+if tor_clean cache >/dev/null; then fail 'active Tor cache removal'; fi
+running=0
+tor_clean cache >/dev/null
+[ ! -f "$torroot/attempts/direct/cache/dir.sqlite3" ] || fail 'cache unchanged'
+[ -f "$data/remote_server_list" ] && [ -f "$torroot/state/keys" ] && [ -f "$torroot/bridges-worked.txt" ] || fail 'unrelated deletion'
+tor_clean forget >/dev/null
+[ ! -f "$torroot/bridges-worked.txt" ] || fail 'memory retained'
+echo 'Tor maintenance and isolation checks passed'
 echo 'Psiphon maintenance and edge checks passed'
+
+tor_listener() { echo 127.0.0.1:1820; }
+curl() {
+	printf '%s\n' "$@" >"$tmpdir/args"
+	printf 'ip=192.0.2.55\nloc=NL\n'
+}
+for op in exit socks dns ipv6 speed; do
+	tor_probe "$op" >/dev/null
+	grep -qx -- '--socks5-hostname' "$tmpdir/args" || fail "no SOCKS proxy $op"
+	grep -qx '127.0.0.1:1820' "$tmpdir/args" || fail 'wrong endpoint'
+done
+for url in http://example.org/ https://localhost/ https://example.lan/ https://user@example.org/ https://127.0.0.1/; do
+	if tor_probe url "$url" >/dev/null; then fail "unsafe URL $url"; fi
+done
+tor_probe url https://example.org/ >/dev/null
+tor_probe direct >/dev/null
+if grep -qx -- '--socks5-hostname' "$tmpdir/args"; then fail 'baseline still proxied'; fi
+curl() { echo 'HTTP 000'; return 7; }
+if tor_probe dns >"$tmpdir/out"; then fail 'failed DNS labelled OK'; fi
+if grep -q 'TLS OK' "$tmpdir/out"; then fail 'misleading diagnostic'; fi
+echo 'Tor diagnostic routing checks passed'

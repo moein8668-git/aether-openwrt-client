@@ -16,16 +16,26 @@ ROOT = Path(__file__).resolve().parents[1]
 fixture = (ROOT / 'tests/test-v25.sh').read_text().split('test_config_path=')[0]
 fixture += """
 PSI_RUNTIME="$work/runtime"
+TOR_RUNTIME="$work/tor-runtime"
+config_list_foreach() {
+    "$3" '192.0.2.1:443 0123456789ABCDEF0123456789ABCDEF01234567'
+    "$3" '192.0.2.1:443 0123456789ABCDEF0123456789ABCDEF01234567'
+}
 test_config_path="$work/identity"
 test_tor_dir="$work/tor"
 test_psiphon_dir="$work/psi"
 test_psiphon_bin="$release/pt/psiphon-tunnel-core"
 test_tor_bridges=off
+if [ "$test_psiphon_transport" = bridge ]; then
+    test_tor_bridges=auto
+    test_tor_manual=1
+    test_tor_direct_secs=90
+fi
 test_psiphon_fast=1
 test_psiphon_dns=1.1.1.1,9.9.9.9
 test_psiphon_region=DE
 test_upstream_proxy=socks5://127.0.0.1:1
-procd_set_param() { if [ "$1" = command ]; then echo "$release/aether"; fi; }
+procd_set_param() { if [ "$1" = command ]; then echo "$release/aether"; elif [ "$1" = env ]; then shift; printf '%s\\n' "$@" >"$work/env"; fi; }
 procd_append_param() { shift; printf '%s\\n' "$@"; }
 start_service
 """
@@ -47,6 +57,11 @@ def check(release, version, temp, mode, tor, transport):
                    test_psiphon_cdn_sni='edge.example')
     args = subprocess.check_output(['sh', '-c', fixture, str(ROOT / 'tests/test-v25.sh')],
                                    env=env, text=True).splitlines()
+    runtime = dict(os.environ)
+    if transport == 'bridge':
+        assert '--tor-bridge-file' in args
+        assert Path(temp, 'env').read_text().strip() == 'AETHER_TOR_DIRECT_SECS=90'
+        runtime['AETHER_TOR_DIRECT_SECS'] = '90'
     if mode == 'off':
         assert '--tor-only' in args and not any(x.startswith('--psiphon') for x in args)
     assert ('--tor' in args) == (tor == 'tunnel'), args
@@ -56,7 +71,7 @@ def check(release, version, temp, mode, tor, transport):
         cfg.unlink(missing_ok=True)
     original = cfg.read_bytes() if cfg.exists() else None
     with tempfile.TemporaryFile() as log:
-        proc = subprocess.Popen(args, cwd=temp, stdout=log, stderr=log, start_new_session=True)
+        proc = subprocess.Popen(args, cwd=temp, env=runtime, stdout=log, stderr=log, start_new_session=True)
         try:
             for _ in range(50):
                 if proc.poll() is not None:
@@ -74,9 +89,12 @@ def check(release, version, temp, mode, tor, transport):
             with socket.create_connection(('127.0.0.1', int(bind.split(':')[1])), timeout=1):
                 pass
             if mode == 'off':
-                assert 'tor reaching the network' in output and 'starting psiphon' not in output, output[-1200:]
+                marker = 'tor over your bridges' if transport == 'bridge' else 'tor reaching the network'
+                if transport == 'bridge':
+                    assert '1 bridge(s) given by hand' in output, output[-1200:]
+                assert marker in output and 'starting psiphon' not in output, output[-1200:]
                 assert original == cfg.read_bytes()
-                print(version, 'Tor-only startup, Psiphon file unchanged')
+                print(version, transport, 'Tor-only startup, Psiphon file unchanged')
                 return
             assert 'starting psiphon from' in output and 'psiphon stopped' not in output, output[-1200:]
             settings = json.loads(cfg.read_text())
@@ -109,5 +127,6 @@ if __name__ == '__main__':
             release = Path(sys.argv[idx]).resolve()
             version = '2.4.0' if idx == 1 else '2.5.0'
             assert subprocess.check_output([release / 'aether', '--version'], text=True).strip() == 'aether ' + version
-            for case in [('only', 'off', 'tls'), ('only', 'off', 'auto'), ('reverse', 'tunnel', 'ssh'), ('off', 'only', 'auto')]:
+            for case in [('only', 'off', 'tls'), ('only', 'off', 'auto'), ('reverse', 'tunnel', 'ssh'), ('off', 'only', 'auto'),
+                         ('off', 'only', 'bridge')]:
                 check(release, version, temp, *case)

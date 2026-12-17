@@ -146,7 +146,7 @@ for (const tor of modes) {
 }
 console.log('js validator tests: ' + pass + ' passed, ' + fail + ' failed');
 
-const psiFns = src.slice(src.indexOf('function psiSnapshot'), src.indexOf('function psiAction'));
+const psiFns = src.slice(src.indexOf('function psiSnapshot'), src.indexOf('function panelAction'));
 const psi = new Function('currentCoreLogs', psiFns + 'return { psiSnapshot, psiTransportError };')(currentCoreLogs);
 const activity = [
 	'aether[30]: psiphon can leave from: DE CA',
@@ -163,3 +163,20 @@ assert.strictEqual(psi.psiTransportError('quic', 'only', 'auto', ''), true);
 assert.notStrictEqual(psi.psiTransportError('quic', 'tunnel', 'auto', ''), true);
 assert.notStrictEqual(psi.psiTransportError('tls', 'only', 'cdn', ''), true);
 console.log('Psiphon activity and transport tests passed');
+
+const torFns = src.slice(src.indexOf('function torLines'), src.indexOf('function psiSnapshot'));
+const {torLines,torSnapshot,torCountry} = new Function('currentCoreLogs', 'validation',
+	torFns + 'return {torLines,torSnapshot,torCountry};')(currentCoreLogs, {
+	parseIPv4: require('net').isIPv4, parseIPv6: require('net').isIPv6
+});
+assert.deepStrictEqual(torLines('Bridge 192.0.2.1:80\n# Test\n192.0.2.1:80\n[2001:db8::1]:443'),
+	['192.0.2.1:80','[2001:db8::1]:443']);
+for (const bad of ['not-a-bridge', 'obfs4 192.0.2.1:443', '192.0.2.1:65536', '256.1.2.3:443', 'webtunnel 192.0.2.1:443 url=http://example.org'])
+	assert.throws(()=>torLines(bad));
+const boot = 'aether[4]: tor reaching the network: 24%: fetching\naether[4]: tor bridge cert=secret\naether[3]: tor is ready';
+const observed = torSnapshot(boot,4,0);
+assert.strictEqual(observed.pct,24);
+assert(!observed.lines.join(' ').includes('secret'));
+assert.strictEqual(torSnapshot(boot+'\naether[4]: tor is ready',4,0).pct,100);
+assert.strictEqual(torCountry('192.0.2.1 DE'),'192.0.2.1 DE 🇩🇪');
+console.log('Tor log, country and bridge validation passed');

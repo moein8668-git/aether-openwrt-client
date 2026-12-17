@@ -13,7 +13,7 @@ L.require('view.aether');</script></body></html>`;
 (async () => {
  const browser = await chromium.launch({executablePath:process.env.CHROMIUM || '/usr/bin/chromium',args:['--no-sandbox']});
  try {
-  for (const version of ['2.4.0','2.5.0']) {
+  for (const version of ['2.4.0','2.5.0']) for (const editTor of [false,true]) {
    const page = await browser.newPage();
    const errors = [];
    page.on('pageerror', e => errors.push(e.stack));
@@ -31,7 +31,8 @@ L.require('view.aether');</script></body></html>`;
     if (object==='file' && method==='exec') {
      const cmd = (args.params||[])[0];
      calls.push(cmd);
-     data={code:0,stdout:cmd==='--version'?'aether '+version:cmd==='check-psiphon'?'Psiphon: IP: 192.0.2.2 (DE) 123ms':cmd==='psi-edge'?'TLS OK':'aether[77]: psiphon can leave from: DE NL\naether[77]: psiphon is ready; test\naether[77]: Tor private test'};
+     if(cmd==='tor-probe') calls.push(args.params[1]);
+     data={code:0,stdout:cmd==='--version'?'aether '+version:cmd==='check-psiphon'?'Psiphon: IP: 192.0.2.2 (DE) 123ms':cmd==='psi-edge'?'TLS OK':'aether[77]: psiphon can leave from: DE NL\naether[77]: psiphon is ready; test\naether[77]: Tor private test\naether[77]: tor reaching the network: 46%: bootstrapping\naether[77]: tor bridge cert=DO_NOT_COPY'};
     }
     return {jsonrpc:'2.0',id:q.id,result:[0,data]};
    }
@@ -50,6 +51,23 @@ L.require('view.aether');</script></body></html>`;
     await page.goto('http://luci.test/');
     page.setDefaultTimeout(4000);
     const tab = text=>page.getByText(text,{exact:true}).click();
+    for (const label of ['Tor Dashboard','Tor Connection','Tor Smart Connect','Tor Advanced','Tor Diagnostics'])
+     await tab(label);
+    const torLog = page.locator('[data-field="cbid.aether.main._tor_events"] pre');
+    const torText = await torLog.innerText();
+    assert(torText.includes('46%') && !torText.includes('psiphon') && !torText.includes('DO_NOT_COPY'));
+    await tab('Clear view');
+    assert.strictEqual(await torLog.innerText(),'');
+    await tab('Run all Tor checks');
+    await page.locator('[data-field="cbid.aether.main._tor_tests"] pre').getByText(/Transport ·/).waitFor();
+    assert(calls.includes('dns') && calls.includes('ipv6') && !calls.includes('direct'));
+    if (editTor) {
+     await tab('Tor Bridges');
+     await page.locator('[data-field="cbid.aether.main.tor_manual"] input[type=checkbox]').check();
+     await page.locator('[data-field="cbid.aether.main.tor_lines"] textarea').fill('Bridge 192.0.2.1:443\n192.0.2.1:443\n192.0.2.2:80');
+     await tab('Tor Smart Connect');
+     await page.locator('[data-field="cbid.aether.main.tor_direct_secs"] input').fill('90');
+    }
     await tab('Dashboard');
     await tab('Check exit IP, country and latency');
     await page.getByText(/192\.0\.2\.2/).first().waitFor();
@@ -65,12 +83,15 @@ L.require('view.aether');</script></body></html>`;
     assert(!calls.includes('psi-repair')&&!calls.includes('psi-cache'));
     await page.getByRole('button',{name:'Save',exact:true}).click();
     await page.waitForFunction(() => !document.querySelector('.spinning'), null, {timeout:2000}).catch(()=>{});
+    if (editTor) assert.deepStrictEqual(writes.find(w=>w.tor_lines)?.tor_lines,['192.0.2.1:443','192.0.2.2:80']);
+    if (editTor) assert(writes.some(w=>w.tor_direct_secs==='90'&&w.tor_manual==='1'));
+    else assert(writes.every(w=>!w.tor_lines&&!w.tor_direct_secs&&!w.tor_manual));
     assert(writes.some(w=>w.psiphon_fast==='1'));
     assert(!removals.some(key=>key.startsWith('tor_')));
     assert(writes.every(w=>!w.tor_dir&&!w.tor_mode&&!w.tor_bind));
     assert.strictEqual(await page.locator('.cbi-input-invalid').count(),0);
     assert.deepStrictEqual(errors,[]);
-    console.log(version, 'LuCI dashboard, tabs, exit and edge checks passed');
+    console.log(version,editTor ? "joint save" : "Psiphon-only save", 'LuCI Tor and Psiphon tabs, bridge save and exit tests passed');
    } catch(e) {
     console.error(errors.slice(0,3), (await page.locator('body').innerText()).slice(0,350)); throw e;
    }

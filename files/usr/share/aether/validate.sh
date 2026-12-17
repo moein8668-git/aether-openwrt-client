@@ -520,3 +520,69 @@ psi_precheck() (
 	done
 	wait
 )
+
+TOR_RUNTIME=/var/run/aether-tor
+
+# Keep individual bridge lines out of procd arguments. LuCI stores a UCI list.
+tor_collect_line() {
+	printf '%s\n' "$1" >>"$raw_bridges" || bridge_error=1
+}
+
+tor_build_list() (
+	umask 077
+	local raw_bridges tmp bridge_error=0
+	[ ! -L "$TOR_RUNTIME" ] && mkdir -p "$TOR_RUNTIME" || return 1
+	tmp=$(mktemp -d "$TOR_RUNTIME/edit.XXXXXX") || return 1
+	trap 'rm -rf "$tmp"' EXIT
+	raw_bridges="$tmp/raw"
+	: >"$raw_bridges" || return 1
+	config_list_foreach main tor_lines tor_collect_line
+	[ "$bridge_error" = 0 ] || return 1
+	awk -v kind="$tor_kind" -v priority="$tor_priority" '
+		{
+			sub(/^[ \t]+/,""); sub(/^[Bb]ridge[ \t]+/,""); sub(/[ \t\r]+$/,"")
+			if (!length || /^#/) next
+			if (length>2048 || ++count>128 || /[[:cntrl:]]/) exit 1
+			t=($1 ~ /:/ ? "vanilla" : $1)
+			if (t !~ /^(vanilla|obfs4|snowflake|webtunnel|meek_lite)$/) exit 1
+			addr=(t=="vanilla" ? $1 : $2)
+			port=addr; sub(/^.*:/,"",port)
+			if (addr !~ /^([0-9.]+|\[[0-9A-Fa-f:]+\]):[0-9]+$/ || port<1 || port+0>65535) exit 1
+			if (kind!="all" && t!=kind) next
+			if (!seen[$0]++) {
+				if (t==priority) print
+				else rest[++n]=$0
+				valid++
+			}
+		}
+		END { if (!valid) exit 1; for (i=1;i<=n;i++) print rest[i] }
+	' "$raw_bridges" >"$tmp/list" || return 1
+	[ ! -d "$TOR_RUNTIME/bridges" ] && mv -f "$tmp/list" "$TOR_RUNTIME/bridges"
+)
+
+prepare_tor_options() {
+	local manual tor_kind tor_priority key value
+	config_get manual main tor_manual 0
+	if [ "$tor_bridges" = off ]; then
+		# Aether gives a bridge file precedence over --no-tor-bridges.
+		tor_bridge_file=''
+	elif [ "$manual" = 1 ]; then
+		config_get tor_kind main tor_kind all
+		config_get tor_priority main tor_priority none
+		case "$tor_kind" in all|vanilla|obfs4|snowflake|webtunnel|meek_lite) ;; *) return 1 ;; esac
+		case "$tor_priority" in none|vanilla|obfs4|snowflake|webtunnel|meek_lite) ;; *) return 1 ;; esac
+		tor_build_list || { settings_error 'Invalid or empty Tor bridge selection'; return 1; }
+		tor_bridge_file="$TOR_RUNTIME/bridges"
+	fi
+	for key in direct bridge stall; do
+		config_get value main "tor_${key}_secs" ''
+		case "$value" in '') continue ;; *[!0-9]*) return 1 ;; esac
+		[ "$value" -ge 10 ] && [ "$value" -le 1800 ] || { settings_error 'Tor timeouts must be 10-1800 seconds'; return 1; }
+		case "$key" in
+			direct) transport_env="$transport_env AETHER_TOR_DIRECT_SECS=$value" ;;
+			bridge) transport_env="$transport_env AETHER_TOR_BRIDGE_SECS=$value" ;;
+			stall) transport_env="$transport_env AETHER_TOR_STALL_SECS=$value" ;;
+		esac
+	done
+	return 0
+}

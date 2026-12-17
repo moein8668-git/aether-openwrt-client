@@ -210,3 +210,58 @@ for version in 2.4.0 2.5.0; do
 	test_psiphon_mode=tunnel
 done
 echo 'Managed Psiphon profile and Tor isolation checks passed'
+
+TOR_RUNTIME="$PSI_RUNTIME/tor"
+test_psiphon_transport=auto
+config_list_foreach() {
+	"$3" 'Bridge 192.0.2.1:443'
+	"$3" '192.0.2.1:443'
+	"$3" 'obfs4 192.0.2.2:443 cert=example iat-mode=0'
+	"$3" 'webtunnel 192.0.2.3:443 url=https://example.org/x'
+	"$3" 'snowflake 192.0.2.4:80'
+	"$3" 'meek_lite 192.0.2.5:443'
+}
+test_tor_manual=1
+test_tor_priority=webtunnel
+test_tor_bridge_file=/tmp/external
+test_tor_direct_secs=90
+test_tor_bridge_secs=240
+test_tor_stall_secs=40
+test_handshake_via=socks5://127.0.0.1:1080
+for version in 2.4.0 2.5.0; do
+	test_tor_mode=tunnel
+	test_tor_bridges=auto
+	test_tor_kind=all
+	run
+	has '--tor '
+	has '--psiphon '
+	has "--tor-bridge-file $TOR_RUNTIME/bridges"
+	lacks external
+	lacks 'cert='
+	has AETHER_TOR_DIRECT_SECS=90
+	has AETHER_TOR_BRIDGE_SECS=240
+	has AETHER_TOR_STALL_SECS=40
+	if [ "$version" = 2.5.0 ]; then has AETHER_USE_HANDSHAKE=1; else lacks AETHER_USE_HANDSHAKE; fi
+	[ "$(wc -l <"$TOR_RUNTIME/bridges")" -eq 5 ] || fail dedup
+	grep -q '^webtunnel ' "$TOR_RUNTIME/bridges" || fail priority
+	[ "$(head -n1 "$TOR_RUNTIME/bridges" | cut -d' ' -f1)" = webtunnel ] || fail order
+	for test_tor_kind in obfs4 vanilla snowflake webtunnel meek_lite; do
+		run
+		[ "$(wc -l <"$TOR_RUNTIME/bridges")" -eq 1 ] || fail filter
+	done
+	test_tor_kind=invalid
+	reject 'unknown Tor bridge type'
+	test_tor_bridges=off
+	run
+	has --no-tor-bridges
+	lacks --tor-bridge-file
+	test_tor_direct_secs=9
+	reject 'too short Tor attempt'
+	test_tor_mode=off
+	run
+	has '--psiphon '
+	lacks AETHER_TOR
+	lacks --tor-bridge-file
+	test_tor_direct_secs=90
+done
+echo 'Tor bridges, timeouts, handshake and Psiphon isolation passed'

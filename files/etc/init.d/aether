@@ -162,6 +162,7 @@ start_service() {
 	local quic_v2 ech tor_mode tor_bind tor_dir tor_bridges
 	local tor_relays tor_relay_ports tor_bridge_file tor_http
 	local exit_loc exit_loc_secs stats stats_secs
+	local transport_env=''
 	local psi_config psi_probe
 	local psiphon_mode psiphon_bind psiphon_http psiphon_front psiphon_region psiphon_dir
 	local command_mode custom_command
@@ -341,6 +342,9 @@ start_service() {
 
 	if [ "$command_mode" != manual ]; then
 		prepare_transport || return 1
+		if [ "$supports_v24" = 1 ] && [ "${tor_mode:-off}" != off ]; then
+			prepare_tor_options || return 1
+		fi
 		if [ "$supports_v24" = 1 ] && [ "${psiphon_mode:-off}" != off ]; then
 			psi_profile || return 1
 			config_get psi_probe main psiphon_precheck 0
@@ -518,7 +522,7 @@ start_service() {
 		[ -n "$opener" ] && procd_append_param command --opener "$opener"
 		if [ -n "$handshake_via" ]; then
 			procd_append_param command --h3
-			procd_set_param env AETHER_USE_HANDSHAKE=1
+			transport_env="$transport_env AETHER_USE_HANDSHAKE=1"
 		fi
 		[ "$supports_v20" -eq 1 ] && [ "$quic_v2" = "0" ] &&
 			procd_append_param command --no-quic-v2
@@ -529,6 +533,8 @@ start_service() {
 		[ "$supports_v24" -eq 1 ] && [ -n "$masque_sni" ] &&
 			procd_append_param command --masque-sni "$masque_sni"
 	fi
+	# Only fixed names and validated decimal values are split here.
+	[ -z "$transport_env" ] || procd_set_param env $transport_env
 	# Core v2.4 also fragments the WARP API ClientHello on every transport,
 	# so --fragment is useful for wg and the classic gool too. Older cores
 	# fragment only MASQUE over HTTP/2.
@@ -625,8 +631,11 @@ start_service() {
 				case "$tor_relay_ports" in
 					any) procd_append_param command --tor-relay-ports any ;;
 				esac
-				[ -n "$tor_bridge_file" ] &&
+				if [ -n "$tor_bridge_file" ]; then
 					procd_append_param command --tor-bridge-file "$tor_bridge_file"
+					# Reload even when the path is unchanged and only the lines changed.
+					procd_set_param file "$tor_bridge_file"
+				fi
 				[ -n "$tor_http" ] &&
 					procd_append_param command --tor-http "$tor_http"
 			fi
