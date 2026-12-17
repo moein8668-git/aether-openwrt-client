@@ -77,3 +77,9 @@ XRAY=/path/to/xray sh tests/test-passwall-routes.sh /path/to/luci-app-passwall2/
 ```
 
 The separate real-core suite covers startup of all four presets on each version. These tests do not apply OpenWrt firewall rules or prove remote connectivity.
+
+### Live route validation, 2026-12-17
+
+The four local Xray round trips and upstream disconnect checks passed again with Passwall2 defaults. Separate Linux probes used Aether 2.4.0 and 2.5.0, each with all four reverse presets, temporary profiles and no refusing upstream. After 15 seconds of startup, all eight HTTPS requests via the primary SOCKS listener timed out at 20 seconds. Tor reported unreachable relay connections and Psiphon reported unreachable UDP DNS. The environment's HTTP proxy could reach Cloudflare, but native carrier connectivity was unavailable. These results cannot establish a client regression or validate transparent forwarding.
+
+OpenWrt with active Passwall2 and a LAN client remains unverified. Follow the [English procedure](../CLIENT-GUIDE.en.md#live-check-with-an-openwrt-lan-client) or [Persian guide](../CLIENT-GUIDE.fa.md). Record the core version, preset, both WARP results, matching firewall or Xray evidence, and recovery outcome. Omit addresses and credentials.

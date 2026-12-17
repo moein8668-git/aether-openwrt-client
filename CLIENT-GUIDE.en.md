@@ -165,6 +165,24 @@ Behavior:
   (edit that node's Address/Port under Services -> Passwall2 -> Nodes, or
   delete it and run `add-node` again).
 
+### Live check with an OpenWrt LAN client
+
+Use an isolated test client without another VPN. Repeat for each quick route on each core. Wait for the selected carrier and tunnel to connect. On the router, substitute the actual SOCKS bind. These checks assume curl with SOCKS support and the Passwall2 nftables backend.
+
+```sh
+aether-ctl passwall status
+nft list table inet passwall2
+curl -q -fsS --max-time 60 --noproxy '' --proxy socks5h://127.0.0.1:1819 https://www.cloudflare.com/cdn-cgi/trace | grep '^warp='
+```
+
+From the LAN client covered by the Aether ACL, run this without an explicit proxy. The request contacts Cloudflare and prints only the WARP field.
+
+```sh
+curl -q -fsS --max-time 60 --noproxy '*' https://www.cloudflare.com/cdn-cgi/trace | grep '^warp='
+```
+
+Expect `warp=on` or `warp=plus` on both probes. Verify the matching Passwall2 rule counter increases or correlate a fresh Xray access log entry with the test client and destination. The WARP field alone cannot identify the carrier. Check Aether logs for the selected route. If only the router succeeds, check LAN ACLs, IPv6 and bypass rules. On an isolated fail-closed test network, stop Aether briefly and repeat the LAN check. Any successful response indicates another path. Restore Aether and confirm recovery. Never interrupt a tunnel used for management.
+
 ## Performance Profile (core v1.8+)
 
 Core v1.8 introduced a resource profile (`--perf low|medium|high`). During installation,
