@@ -10,6 +10,8 @@ Quick guide: [English client guide](CLIENT-GUIDE.en.md) | [راهنمای فار
 
 **Quick routes in this branch** — Start with Tor or Psiphon, then use MASQUE over HTTP/2 or modern gool for a WARP WireGuard exit. Passwall2 uses the final SOCKS listener. [Setup and limits](CLIENT-GUIDE.en.md#quick-routes-with-tor-or-psiphon-first)
 
+If a connection times out, start with `aether-ctl status`. The [timeout checklist](CLIENT-GUIDE.en.md#troubleshooting) covers router routes, DNS, tunnel readiness and Passwall2 forwarding.
+
 Review manual commands before upgrading. Core 2.5 interprets `--protocol warp` as WireGuard. See the [client guide](CLIENT-GUIDE.en.md) for HTTP/3 handshake helpers, NAT64 and SNI lists. Roll back with `aether-ctl change-version v2.4.0 --start`.
 
 OpenWrt integration for [Aether](https://github.com/CluvexStudio/Aether) — a censorship circumvention client.

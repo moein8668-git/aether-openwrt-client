@@ -10,6 +10,8 @@
 
 **مسیرهای آماده در این شاخه** — ابتدا تور یا سایفون، سپس MASQUE روی HTTP/2 یا gool مدرن برای خروجی WireGuard. برای Passwall2 از پورت اصلی SOCKS استفاده کنید. [راهنمای تنظیمات و محدودیت‌ها](CLIENT-GUIDE.fa.md)
 
+اگر اتصال به پایان مهلت می‌رسد، ابتدا `aether-ctl status` را اجرا کنید. [راهنمای تشخیص خطای اتصال](CLIENT-GUIDE.fa.md) مراحل بررسی مسیر روتر، DNS، تونل و Passwall2 را توضیح می‌دهد.
+
 در هستهٔ ۲٫۵، `--protocol warp` به معنی WireGuard است. پیش از ارتقا دستور دستی را بررسی کنید. [راهنمای تنظیمات اتصال اولیه، NAT64 و SNI](CLIENT-GUIDE.fa.md) را بخوانید. برای بازگشت از `aether-ctl change-version v2.4.0 --start` استفاده کنید.
 
 اینتگریشن OpenWrt برای [Aether](https://github.com/CluvexStudio/Aether) — یک کلاینت دور زدن سانسور.

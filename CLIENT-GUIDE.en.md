@@ -473,19 +473,27 @@ Use `--purge` only when you also want to delete `/etc/config/aether` and
 
 ## Troubleshooting
 
-- Check service state: `aether-ctl status`.
-- Read recent logs: `aether-ctl log 100`.
-- Test through the tunnel: `aether-ctl test google.com`.
-- Check the exit: `aether-ctl check-ip`; for Tor: `aether-ctl check-tor`;
-  for Psiphon: `aether-ctl check-psiphon`.
-- If the service is running but traffic fails, wait for the watchdog or use
-  `aether-ctl restart`.
+### Diagnosing a timeout
+
+1. On the router, run `aether-ctl status` and `aether-ctl log 100`. The `running` state confirms that the process exists. During `starting`, SOCKS may queue requests until the tunnel is ready. Tor bootstrap can take several minutes.
+2. Before readiness, `Last network error` may show a hint from the current process. A single failed attempt can coexist with a working alternative route.
+
+| Hint | What to check |
+| --- | --- |
+| `Network unreachable` | Check WAN status, `ip -4 route show` and `ip -6 route show`. If policy routing is enabled, inspect the applicable table and router output rules. |
+| `DNS or UDP route unreachable` | Check whether the router can reach its configured resolver and send UDP. Changing resolvers alone cannot restore a missing route. |
+
+3. For reverse routes, run `aether-ctl check-tor` or `aether-ctl check-psiphon` for the selected carrier. These use side ports. Once ready, test the final exit with `aether-ctl check-ip` and `aether-ctl test google.com`. If only the side port succeeds, check MASQUE registration and validation logs and, for modern gool, the inner WireGuard stage.
+4. If the main exit works on the router but LAN traffic fails, follow the [LAN check](#live-check-with-an-openwrt-lan-client). Redact IP addresses, bridge details and private identifiers before sharing logs.
+
+The watchdog and the SOCKS checks above ignore `.curlrc` and `NO_PROXY`. With the default `watchdog_wait_ready=1`, do not rely on automatic recovery during initial bootstrap.
+
+### Other issues
+
 - Tor listening on `:1820` but never connecting: look for `problem with
   filesystem permissions` in the log. Check the ownership and permissions
   of Tor's state directory and its parents. Bootstrap can take several minutes.
-- Manual command mode: the core runs exactly your arguments — a missing
-  `--tor` means no Tor even with `tor_mode=tunnel` set, and a pasted binary
-  path is stripped, not duplicated. Pasting the full shown command used to
+- In manual mode, include the desired Tor flag in the command. The core ignores `tor_mode` here. Use `--tor-reverse` for a reverse route. The client strips a leading binary path. Pasting the full shown command used to
   crash-loop the core (fixed: leading `/usr/bin/aether(-run)` is dropped).
 - `aether-ctl test <host>` printing the help page means the installed
   `aether-ctl` predates the `test` dispatch (update the client files); the
