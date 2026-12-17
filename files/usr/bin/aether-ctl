@@ -226,18 +226,43 @@ offer_restart() {
 	esac
 }
 
+# Show only a fixed hint, never a raw relay, resolver, or bridge address.
+startup_hint() {
+	local pid
+	pid="$(service_pid)"
+	case "$pid" in ''|*[!0-9]*) return 0 ;; esac
+	logread -e aether 2>/dev/null | awk -v pid="$pid" '
+		index($0, "aether-run[" pid "]:") || index($0, "aether[" pid "]:") {
+			line = tolower($0)
+			if (line ~ /network (is )?unreachable|networkunreachable/) {
+				hint = "Network unreachable reported. Check WAN routes and router output rules."
+				if (line ~ /dial udp|resolveip/)
+					hint = "DNS or UDP route unreachable. Check WAN, resolver reachability and output rules."
+			}
+			if (line ~ /tunnel validated|gool ready:|masque exit:/) hint = ""
+		}
+		END { if (hint) print hint }
+	'
+}
+
 do_status() {
+	local state hint
 	echo ""
 	echo "=== Aether Status ==="
 	if is_running; then
 		log_key "State" "running"
 		log_key "PID" "$(service_pid)"
-		case "$(tunnel_state)" in
+		state="$(tunnel_state)"
+		case "$state" in
 			ready) log_key "Tunnel" "ready (core report; use check-ip to verify traffic)" ;;
 			registering) log_key "Tunnel" "registering" ;;
 			unknown) log_key "Tunnel" "unknown" ;;
 			starting) log_key "Tunnel" "starting (scanning/validating; SOCKS5 queues clients until ready)" ;;
 		esac
+		if [ "$state" != ready ]; then
+			hint="$(startup_hint)"
+			[ -z "$hint" ] || log_key "Last network error" "$hint"
+		fi
 	else
 		log_key "State" "stopped"
 	fi
@@ -667,7 +692,7 @@ do_test() {
 	# Use --socks5-hostname for DNS resolution through proxy
 	# curl -w gives us %{time_total} in seconds (float) for precise timing
 	local result http_code time_ms
-	result=$(curl -s -o /dev/null \
+	result=$(curl -q --noproxy '' -s -o /dev/null \
 		-w "%{http_code} %{time_total}" \
 		--socks5-hostname "$socks" \
 		--connect-timeout 10 --max-time 15 \
@@ -688,7 +713,7 @@ do_test() {
 		log_info "OK ${http_code} ${time_ms}ms"
 	else
 		# Try http as fallback
-		result=$(curl -s -o /dev/null \
+		result=$(curl -q --noproxy '' -s -o /dev/null \
 			-w "%{http_code} %{time_total}" \
 			--socks5-hostname "$socks" \
 			--connect-timeout 10 --max-time 15 \
@@ -746,7 +771,7 @@ do_check_ip() {
 	local raw exit_code meta body http_code time_s time_ms ip country
 
 	# Provider 1: ifconfig.co/json (Cloudflare-hosted, full country name)
-	raw=$(curl -s \
+	raw=$(curl -q --noproxy '' -s \
 		-w "\n%{http_code} %{time_total}" \
 		--socks5-hostname "$socks" \
 		--connect-timeout 8 --max-time 12 \
@@ -781,7 +806,7 @@ do_check_ip() {
 	fi
 
 	# Provider 2: ipwho.is (fallback)
-	raw=$(curl -s \
+	raw=$(curl -q --noproxy '' -s \
 		-w "\n%{http_code} %{time_total}" \
 		--socks5-hostname "$socks" \
 		--connect-timeout 8 --max-time 12 \
@@ -817,7 +842,7 @@ do_check_ip() {
 	fi
 
 	# Provider 3: cloudflare.com/cdn-cgi/trace (native Cloudflare edge)
-	raw=$(curl -s \
+	raw=$(curl -q --noproxy '' -s \
 		-w "\n%{http_code} %{time_total}" \
 		--socks5-hostname "$socks" \
 		--connect-timeout 8 --max-time 12 \
@@ -986,7 +1011,7 @@ do_check_psiphon() {
 
 	log_info "Checking Psiphon exit via SOCKS5 ($socks)..."
 
-	raw=$(curl -s \
+	raw=$(curl -q --noproxy '' -s \
 		-w "\n%{http_code} %{time_total}" \
 		--socks5-hostname "$socks" \
 		--connect-timeout 8 --max-time 22 \

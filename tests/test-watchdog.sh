@@ -163,3 +163,23 @@ for scenario in registration legacy quiet changed missing switch idle reconnect;
 	) || exit 1
 done
 echo 'watchdog registration checks passed'
+
+(
+	eval "$(sed -n '/^startup_hint() {/,/^}/p' "$ROOT/files/usr/bin/aether-ctl")"
+	service_pid() { echo 42; }
+	records=""
+	record 420 'dial udp: network is unreachable'
+	[ -z "$(startup_hint)" ] || exit 1
+	record 42 'Direct(NetworkUnreachable) [private]'
+	case "$(startup_hint)" in *private*|'') exit 1 ;; Network*) ;; *) exit 1 ;; esac
+	record 42 'ResolveIP: dial udp: network is unreachable'
+	case "$(startup_hint)" in DNS*) ;; *) exit 1 ;; esac
+	record 42 'gool ready: connected'
+	[ -z "$(startup_hint)" ] || exit 1
+	curl() {
+		[ "$1" = -q ] && [ "$2" = --noproxy ] && [ "$3" = '' ] || return 1
+		echo 204
+	}
+	eval "$(sed -n '/^probe_data_plane() {/,/^}/p' "$wd")"
+	NO_PROXY='*' probe_data_plane 127.0.0.1:1819
+) || fail 'startup hints or explicit SOCKS probe'
