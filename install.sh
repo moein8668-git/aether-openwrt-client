@@ -14,11 +14,13 @@
 #   --force-config   Overwrite existing /etc/config/aether
 #   --no-curl        Skip curl installation
 #   --version <tag>  Install a specific Aether core release (v1.5.0 or newer)
-#   --non-interactive  Do not prompt; defaults to v2.4.0
+#   --non-interactive  Do not prompt; defaults to v2.5.0
+#   --accept-warp-wireguard  Confirm reviewed manual --protocol warp arguments
 
 # No set -e — we handle errors explicitly with || blocks and error() calls.
 umask 077
-CLIENT_VERSION="v0.10.0"
+CLIENT_VERSION="v0.12.0"
+ACCEPT_WARP=0
 
 # --- Colors ---
 RED='\033[0;31m'
@@ -70,6 +72,7 @@ while [ "$#" -gt 0 ]; do
     arg="$1"
     case "$arg" in
         --start) START_NOW=1 ;;
+        --accept-warp-wireguard) ACCEPT_WARP=1 ;;
         --force-config) FORCE_CONFIG=1 ;;
         --no-curl) SKIP_CURL=1 ;;
         --non-interactive) NON_INTERACTIVE=1 ;;
@@ -82,7 +85,7 @@ while [ "$#" -gt 0 ]; do
             REQUESTED_VERSION="${arg#--version=}"
             ;;
         -h|--help)
-            echo "Usage: $0 [--start] [--force-config] [--no-curl] [--version <vX.Y.Z>] [--non-interactive]"
+            echo "Usage: $0 [--start] [--force-config] [--no-curl] [--version <vX.Y.Z>] [--non-interactive] [--accept-warp-wireguard]"
             exit 0
             ;;
         *)
@@ -123,7 +126,7 @@ esac
 
 REPO="CluvexStudio/Aether"
 API_URL="https://api.github.com/repos/${REPO}/releases?per_page=30"
-DEFAULT_VERSION="v2.4.0"
+DEFAULT_VERSION="v2.5.0"
 
 echo ""
 echo "========================================="
@@ -139,6 +142,7 @@ done
 
 # --- Resolve core release ---
 valid_tag() {
+    case "$1" in *[!v0-9.]*) return 1 ;; esac
     case "$1" in
         v[0-9]*.[0-9]*.[0-9]*)
             echo "$1" | grep -Eq '^v[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*$'
@@ -166,7 +170,10 @@ info "Fetching available releases from GitHub..."
 # a stale clock (certificate rejected) apart from a real network outage. Both the
 # progress bar and the errors go to stderr, which is captured, so a successful
 # run stays quiet.
-FETCH_ERR="/tmp/aether-fetch.$$.err"
+TMP_DIR=$(mktemp -d /tmp/aether-install.XXXXXX) || { error "Cannot create installer workspace"; exit 1; }
+trap 'rm -rf "$TMP_DIR"' EXIT
+trap 'exit 1' HUP INT TERM
+FETCH_ERR="$TMP_DIR/fetch.err"
 RELEASE_JSON=$(wget -4 -T 30 -O- "$API_URL" 2>"$FETCH_ERR") || {
     error "Failed to reach GitHub API. Check internet connection."
     HTTPS_HINT=$(https_hint_text "$FETCH_ERR")
@@ -183,7 +190,7 @@ rm -f "$FETCH_ERR"
 # Strip JSON whitespace before splitting release objects. GitHub returns pretty
 # printed JSON on some OpenWrt wget builds and compact JSON on others.
 AVAILABLE_TAGS=$(echo "$RELEASE_JSON" | tr -d '\r\n ' | sed 's/},{/}\n{/g' |
-    while IFS= read -r release; do
+    while IFS= read -r release || [ -n "$release" ]; do
         echo "$release" | grep -q '"draft":false' || continue
         echo "$release" | grep -q '"prerelease":false' || continue
         tag=$(echo "$release" | sed -n 's/.*"tag_name":"\([^"]*\)".*/\1/p')
@@ -246,6 +253,19 @@ if ! contains_tag "$TAG_NAME"; then
 fi
 success "Selected release: $TAG_NAME"
 
+# Review before stopping or replacing a working installation.
+if echo "$TAG_NAME" | awk -F '[v.]' '{ exit !($2 > 2 || ($2 == 2 && $3 >= 5)) }'; then
+    if [ "$ACCEPT_WARP" = 0 ] && uci -q get aether.main.custom_command |
+        tr '\n' ' ' | grep -Eiq '(^|[[:space:]])--protocol(=|[[:space:]]+)warp([[:space:]]|$)'; then
+        error "Core v2.5 interprets --protocol warp as WireGuard. Review custom_command and use --masque for MASQUE or rerun with --accept-warp-wireguard."
+        exit 1
+    fi
+    [ -s /etc/ssl/certs/ca-certificates.crt ] || warn "Check the CA bundle before Zero Trust login or bridge downloads."
+    [ "$(date +%Y)" -ge 2026 ] || warn "Synchronize the router clock before using TLS."
+elif uci -q get aether.main.masque_sni | grep -q ','; then
+    warn "Saved masque_sni list needs v2.5. It will be preserved and ignored."
+fi
+
 # --- Build canonical download URL ---
 # Do not parse browser_download_url from the API response. BusyBox grep/sed
 # variants can select or rewrite the URL differently, while GitHub's canonical
@@ -253,8 +273,6 @@ success "Selected release: $TAG_NAME"
 ASSET_URL="https://github.com/${REPO}/releases/download/${TAG_NAME}/${ARCHIVE}"
 
 # --- Download ---
-TMP_DIR=$(mktemp -d /tmp/aether-install.XXXXXX)
-trap 'rm -rf "$TMP_DIR"' EXIT
 
 info "Downloading $ARCHIVE..."
 wget -4 -T 120 -O "$TMP_DIR/$ARCHIVE" "$ASSET_URL" || {
@@ -363,14 +381,15 @@ stage_file() {
         return 1
     }
     chmod "$mode" "$staged" || return 1
+    printf '%s\n' "$rel" >> "$TMP_DIR/support" || return 1
 }
 
 stage_file "etc/config/aether" 600 &&
 stage_file "etc/init.d/aether" 755 &&
 stage_file "usr/bin/aether-ctl" 755 &&
 stage_file "usr/bin/aether-run" 755 &&
+stage_file "usr/share/aether/validate.sh" 644 &&
 stage_file "usr/bin/aether-watchdog" 755 &&
-stage_file "usr/libexec/rpcd/luci-app-aether" 755 &&
 stage_file "usr/share/rpcd/acl.d/luci-app-aether.json" 644 &&
 stage_file "usr/share/luci/menu.d/luci-app-aether.json" 644 &&
 stage_file "www/luci-static/resources/view/aether.js" 644 || {
@@ -378,9 +397,64 @@ stage_file "www/luci-static/resources/view/aether.js" 644 || {
     exit 1
 }
 
+# Snapshot only files this release can replace, before stopping the service.
+# Keep the private backup if a rollback itself fails.
+backup="$TMP_DIR/previous"
+mkdir "$backup" "$TMP_DIR/delta" || exit 1
+remember() {
+    local path="$1"
+    if [ -L "$path" ] || { [ -e "$path" ] && [ ! -f "$path" ]; }; then
+        error "Refusing to replace non-regular file: $path"
+        return 1
+    fi
+    if [ -f "$path" ]; then
+        mkdir -p "$backup${path%/*}" && cp -p "$path" "$backup$path" || return 1
+    fi
+    printf '%s\n' "$path" >> "$TMP_DIR/targets"
+}
+remember /usr/bin/aether || exit 1
+while IFS= read -r rel; do
+    remember "/$rel" || exit 1
+done < "$TMP_DIR/support"
+if [ -n "$PT_DIR" ]; then
+    for src in "$PT_DIR"/*; do
+        [ -f "$src" ] || continue
+        remember "/usr/bin/pt/${src##*/}" &&
+            remember "/usr/share/aether/${src##*/}.sha256" || exit 1
+    done
+elif [ -n "$PT_BINARY" ]; then
+    remember /usr/bin/pt/lyrebird && remember /usr/share/aether/lyrebird.sha256 || exit 1
+fi
+if [ -f /etc/config/aether ]; then
+    pending="$(uci changes aether)" || exit 1
+    [ -z "$pending" ] || { error "Apply or discard pending Aether changes first"; exit 1; }
+fi
+was_running=0
+/etc/init.d/aether running >/dev/null 2>&1 && was_running=1
+rollback() {
+    local path failed=0
+    trap - EXIT
+    trap '' HUP INT TERM
+    error "Installation interrupted. Restoring previous files."
+    while IFS= read -r path; do
+        [ -f "$backup$path" ] || rm -f "$path" || failed=1
+    done < "$TMP_DIR/targets"
+    while IFS= read -r path; do
+        [ -f "$backup$path" ] || continue
+        cp -pf "$backup$path" "$path" || failed=1
+    done < "$TMP_DIR/targets"
+    if [ "$failed" = 1 ]; then
+        error "Restore incomplete. Backup retained in $backup"
+    else
+        rm -rf "$TMP_DIR"
+        if [ "$was_running" = 1 ]; then
+            /etc/init.d/aether start || error "Previous service failed to start"
+        fi
+    fi
+}
+trap rollback EXIT
 # --- Stop previous instance before replacing its binary ---
 /etc/init.d/aether stop 2>/dev/null || true
-killall aether 2>/dev/null || true
 sleep 1
 
 # --- Install staged files ---
@@ -401,6 +475,11 @@ cp -f "$BINARY" /usr/bin/aether && chmod 755 /usr/bin/aether || {
 }
 success "Installed /usr/bin/aether"
 
+record_transport() {
+    mkdir -p /usr/share/aether &&
+        sha256sum "$1" > "/usr/share/aether/${1##*/}.sha256" || exit 1
+}
+
 if [ -n "$PT_DIR" ] && [ -d "$PT_DIR" ]; then
     mkdir -p /usr/bin/pt || {
         error "Failed to create /usr/bin/pt for pluggable transports"
@@ -415,6 +494,7 @@ if [ -n "$PT_DIR" ] && [ -d "$PT_DIR" ]; then
             error "Failed to install /usr/bin/pt/$pt_name"
             exit 1
         }
+        record_transport "/usr/bin/pt/$pt_name"
         success "Installed /usr/bin/pt/$pt_name"
         pt_installed=1
     done
@@ -432,17 +512,8 @@ elif [ -n "$PT_BINARY" ] && [ -f "$PT_BINARY" ]; then
         error "Failed to install /usr/bin/pt/lyrebird"
         exit 1
     }
+    record_transport /usr/bin/pt/lyrebird
     success "Installed /usr/bin/pt/lyrebird"
-fi
-
-if [ -n "$LICENSES_DIR" ] && [ -d "$LICENSES_DIR" ]; then
-    rm -rf /usr/share/aether/LICENSES 2>/dev/null
-    mkdir -p /usr/share/aether/LICENSES &&
-        cp -f "$LICENSES_DIR"/* /usr/share/aether/LICENSES/ 2>/dev/null &&
-        chmod 755 /usr/share/aether /usr/share/aether/LICENSES &&
-        chmod 644 /usr/share/aether/LICENSES/* &&
-        success "Installed third-party licences to /usr/share/aether/LICENSES" ||
-        warn "Could not install third-party licences"
 fi
 
 if [ -f /etc/config/aether ] && [ "$FORCE_CONFIG" -eq 0 ]; then
@@ -450,14 +521,12 @@ if [ -f /etc/config/aether ] && [ "$FORCE_CONFIG" -eq 0 ]; then
     existing_perf="$(uci -q get aether.main.perf_profile 2>/dev/null)"
     if [ -z "$existing_perf" ]; then
         detected_perf="$(select_perf_profile)"
-        uci set aether.main.perf_profile="$detected_perf" 2>/dev/null &&
-            uci commit aether 2>/dev/null &&
-            info "Initialized perf_profile = $detected_perf (auto-detected from RAM)"
+        uci -t "$TMP_DIR/delta" set aether.main.perf_profile="$detected_perf" || exit 1
+        info "Initialized perf_profile = $detected_perf (auto-detected from RAM)"
     fi
     if ! uci -q show aether.main.exit_loc >/dev/null 2>&1; then
-        uci set aether.main.exit_loc=!IR 2>/dev/null &&
-            uci commit aether 2>/dev/null &&
-            info "Initialized exit_loc = !IR (refuse Iranian WARP exits)"
+        uci -t "$TMP_DIR/delta" set aether.main.exit_loc=!IR || exit 1
+        info "Initialized exit_loc = !IR (refuse Iranian WARP exits)"
     fi
     # Core v2.3 made --gool the modern WireGuard-inside-MASQUE transport. A
     # config written before that meant the classic WireGuard-in-WireGuard hop
@@ -470,16 +539,17 @@ if [ -f /etc/config/aether ] && [ "$FORCE_CONFIG" -eq 0 ]; then
         else
             new_gool_mode=modern
         fi
-        uci set aether.main.gool_mode=$new_gool_mode 2>/dev/null &&
-            uci commit aether 2>/dev/null &&
-            info "Initialized gool_mode = $new_gool_mode"
+        uci -t "$TMP_DIR/delta" set aether.main.gool_mode=$new_gool_mode || exit 1
+        info "Initialized gool_mode = $new_gool_mode"
     fi
 else
     install_staged "etc/config/aether" 600 || exit 1
     detected_perf="$(select_perf_profile)"
-    uci set aether.main.perf_profile="$detected_perf" 2>/dev/null &&
-        uci commit aether 2>/dev/null &&
-        info "Configured perf_profile = $detected_perf (auto-detected from RAM)"
+    uci -t "$TMP_DIR/delta" set aether.main.perf_profile="$detected_perf" || exit 1
+    info "Configured perf_profile = $detected_perf (auto-detected from RAM)"
+fi
+if [ -s "$TMP_DIR/delta/aether" ]; then
+    uci -t "$TMP_DIR/delta" commit aether || { error "Cannot save Aether settings"; exit 1; }
 fi
 chmod 600 /etc/config/aether || {
     error "Failed to protect /etc/config/aether"
@@ -488,11 +558,30 @@ chmod 600 /etc/config/aether || {
 install_staged "etc/init.d/aether" 755 &&
 install_staged "usr/bin/aether-ctl" 755 &&
 install_staged "usr/bin/aether-run" 755 &&
+install_staged "usr/share/aether/validate.sh" 644 &&
 install_staged "usr/bin/aether-watchdog" 755 &&
-install_staged "usr/libexec/rpcd/luci-app-aether" 755 &&
 install_staged "usr/share/rpcd/acl.d/luci-app-aether.json" 644 &&
 install_staged "usr/share/luci/menu.d/luci-app-aether.json" 644 &&
 install_staged "www/luci-static/resources/view/aether.js" 644 || exit 1
+
+# All required files are now installed. A network startup failure must not undo the update.
+trap 'rm -rf "$TMP_DIR"' EXIT
+
+if [ -n "$LICENSES_DIR" ] && [ -d "$LICENSES_DIR" ]; then
+    rm -rf /usr/share/aether/LICENSES 2>/dev/null
+    mkdir -p /usr/share/aether/LICENSES &&
+        cp -f "$LICENSES_DIR"/* /usr/share/aether/LICENSES/ 2>/dev/null &&
+        chmod 755 /usr/share/aether /usr/share/aether/LICENSES &&
+        chmod 644 /usr/share/aether/LICENSES/* &&
+        success "Installed third-party licences to /usr/share/aether/LICENSES" ||
+        warn "Could not install third-party licences"
+fi
+
+# Retire only the unmodified legacy rpcd handler.
+legacy=/usr/libexec/rpcd/luci-app-aether
+if [ "$(sha256sum "$legacy" 2>/dev/null | cut -d' ' -f1)" = 1cd6d14df08a14789b9b9a170e45c38708fdda500f80dc8ffb645c8608117c4c ]; then
+    rm -f "$legacy"
+fi
 
 # --- Identity storage ---
 # Only create the directory. Do NOT touch an empty aether.toml — Aether
@@ -505,7 +594,13 @@ chmod 700 /etc/aether 2>/dev/null || true
 # Move those identities into the deterministic service directory when safe.
 for legacy in /aether*.toml /root/aether*.toml; do
     [ -f "$legacy" ] || continue
+    [ ! -L "$legacy" ] || continue
     identity_name="${legacy##*/}"
+    case "$identity_name" in
+        aether.toml|aether-secondary.toml|aether-masque.toml|aether-masque-secondary.toml|aether-masque-gool.toml)
+            grep -q device_id "$legacy" || continue ;;
+        *) continue ;;
+    esac
     if [ ! -e "/etc/aether/$identity_name" ]; then
         info "Migrating identity $legacy to /etc/aether/$identity_name"
         mv "$legacy" "/etc/aether/$identity_name" || {
@@ -515,19 +610,6 @@ for legacy in /aether*.toml /root/aether*.toml; do
         chmod 600 "/etc/aether/$identity_name" 2>/dev/null || true
     else
         warn "Leaving duplicate legacy identity in place: $legacy"
-    fi
-done
-# Migrate: remove empty/invalid identity stubs left by older installers.
-# *-lastconn.toml is the core's last-working-gateway cache and has no device_id
-# by design; keep it so the first start after an upgrade can quick-reconnect.
-for f in /etc/aether/*.toml; do
-    [ -f "$f" ] || continue
-    case "$f" in
-        *-lastconn.toml) continue ;;
-    esac
-    if ! grep -q 'device_id' "$f" 2>/dev/null; then
-        warn "Removing invalid identity stub: $f"
-        rm -f "$f"
     fi
 done
 

@@ -18,25 +18,42 @@ fi
 	exit 1
 }
 
-update_args="$*"
-while [ "$#" -gt 0 ]; do
-	arg="$1"
-	case "$arg" in
-		--start|--force-config|--no-curl|--non-interactive|--version=*) ;;
-		--version)
-			shift
-			[ -n "${1:-}" ] || {
-				error "--version requires a release tag"
-				exit 1
-			}
-			;;
-		*)
-			error "unsupported installer option: $arg"
-			exit 1
-			;;
-	esac
-	shift
-done
+valid_update_args() {
+	local version="" client=""
+	while [ "$#" -gt 0 ]; do
+		case "$1" in
+			--start|--accept-warp-wireguard|--force-config|--no-curl|--non-interactive) ;;
+			--client|--client=*)
+				[ -z "$client" ] || return 1
+				if [ "$1" = --client ]; then
+					shift
+					client="${1:-}"
+				else
+					client="${1#*=}"
+				fi
+				case "$client" in
+					main) ;;
+					''|*[!vV0-9.]*) return 1 ;;
+					*) printf '%s\n' "$client" | grep -Eq '^[vV]?[0-9]+\.[0-9]+(\.[0-9]+)?$' || return 1 ;;
+				esac ;;
+			--check) ;;
+			--version|--version=*)
+				[ -z "$version" ] || return 1
+				if [ "$1" = --version ]; then
+					shift
+					version="${1:-}"
+				else
+					version="${1#*=}"
+				fi
+				case "$version" in ''|*[!v0-9.]*) return 1 ;; esac
+				printf '%s\n' "$version" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' || return 1 ;;
+			*) return 1 ;;
+		esac
+		shift
+	done
+	return 0
+}
+valid_update_args "$@" || { error "Invalid update options. Use --client main|TAG and --version vX.Y.Z"; exit 1; }
 
 tmpdir="$(mktemp -d /tmp/aether-update.XXXXXX)" || {
 	error "could not create temporary directory"
@@ -44,20 +61,15 @@ tmpdir="$(mktemp -d /tmp/aether-update.XXXXXX)" || {
 }
 trap 'rm -rf "$tmpdir"' EXIT HUP INT TERM
 
-installer="$tmpdir/install.sh"
-wget -4 -T 30 -O "$installer" "$REPO_RAW/install.sh" || {
+installer="$tmpdir/setup.sh"
+wget -4 -T 30 -O "$installer" "$REPO_RAW/setup.sh" || {
 	error "failed to download the current installer"
 	exit 1
 }
 
-[ -s "$installer" ] && grep -q 'Aether OpenWrt Client' "$installer" || {
+grep -q '^# Aether OpenWrt Client setup' "$installer" && sh -n "$installer" || {
 	error "downloaded installer is empty or invalid"
 	exit 1
 }
 
-chmod 700 "$installer" || exit 1
-# Arguments were validated above; intentional splitting preserves the approved
-# installer option list after validation consumed this shell function's $@.
-# shellcheck disable=SC2086
-"$installer" $update_args
-exit $?
+sh "$installer" "$@"

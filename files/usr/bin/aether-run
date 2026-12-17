@@ -27,4 +27,14 @@ fi
 tls_verify="$($UCI -q get aether.main.tls_verify 2>/dev/null)"
 [ "$tls_verify" = "0" ] && export AETHER_TLS_VERIFY=0
 
+# Only generated HTTP/3 commands request this. Proxy credentials stay out of ubus.
+if [ "$AETHER_USE_HANDSHAKE" = 1 ]; then
+	AETHER_HANDSHAKE_VIA="$($UCI -q get aether.main.handshake_via)" || exit 1
+	if [ "$AETHER_HANDSHAKE_VIA" = private ]; then
+		AETHER_HANDSHAKE_VIA="$(cat /etc/aether/handshake-via)" || exit 1
+	fi
+	[ -n "$AETHER_HANDSHAKE_VIA" ] || exit 1
+	export AETHER_HANDSHAKE_VIA
+fi
+
 exec /usr/bin/aether "$@"

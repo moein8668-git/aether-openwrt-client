@@ -45,20 +45,35 @@ echo ""
 
 info "Stopping Aether..."
 /etc/init.d/aether stop 2>/dev/null || true
-killall aether 2>/dev/null || true
-killall aether-run 2>/dev/null || true
-killall aether-watchdog 2>/dev/null || true
 /etc/init.d/aether disable 2>/dev/null || true
 
 info "Removing files..."
 rm -f /usr/bin/aether
 rm -f /usr/bin/aether-ctl
-rm -f /usr/bin/aether-run
+rm -f /usr/bin/aether-run /usr/share/aether/validate.sh
 rm -f /usr/bin/aether-watchdog
-rm -rf /usr/bin/pt
+# Only remove transports whose contents still match this installation.
+remove_transports() {
+    local dir="$1" receipts="$2" name file receipt
+    for receipt in "$receipts"/*.sha256; do
+        [ -s "$receipt" ] && [ ! -L "$receipt" ] || continue
+        name="${receipt##*/}"
+        file="$dir/${name%.sha256}"
+        [ -f "$file" ] && [ ! -L "$file" ] || continue
+        if sha256sum "$file" | cmp -s - "$receipt"; then
+            rm -f "$file"
+        fi
+    done
+    rmdir "$dir" 2>/dev/null || true
+}
+remove_transports /usr/bin/pt /usr/share/aether
 rm -rf /usr/share/aether
 rm -f /etc/init.d/aether
-rm -f /usr/libexec/rpcd/luci-app-aether
+# Retire only the unmodified legacy rpcd handler.
+legacy=/usr/libexec/rpcd/luci-app-aether
+if [ "$(sha256sum "$legacy" 2>/dev/null | cut -d' ' -f1)" = 1cd6d14df08a14789b9b9a170e45c38708fdda500f80dc8ffb645c8608117c4c ]; then
+    rm -f "$legacy"
+fi
 rm -f /usr/share/rpcd/acl.d/luci-app-aether.json
 rm -f /usr/share/luci/menu.d/luci-app-aether.json
 rm -f /www/luci-static/resources/view/aether.js

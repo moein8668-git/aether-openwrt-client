@@ -1,5 +1,16 @@
 # Aether OpenWrt Client Guide
 
+## Core 2.5 settings in client 0.12
+
+For an authenticated proxy, use `aether-ctl set handshake_via` with the URL on the router. The CLI stores the URL in `/etc/aether/handshake-via` with mode 0600. LuCI sees only `private`. Clear the stored URL with `aether-ctl set handshake_via auto`. Avoid putting credentials in manual arguments or shell history.
+
+- **Handshake Via** (`handshake_via`) accepts a two-letter Psiphon region or a proxy URL such as `socks5://127.0.0.1:1080`. Only the initial HTTP/3 handshake uses the helper. Traffic then moves to your connection. Use IPv4 and clear this field before enabling HTTP/2 or reverse modes. A helper URL conflicts with `upstream_proxy`.
+- **HTTP/3 Opener** (`opener`) selects the initial packet. Choose `auto`, `stun`, `quic-v2` or `off`.
+- **Modern gool** uses automatic NAT64. It tries gateways allowed by Exit Location and connects directly if none answer or Handshake Via is set. Set `nat64` to a list like `NL,GB`, `FI`, `US`, custom IPv6 `/96` prefixes or `off`.
+- **MASQUE SNI** accepts a DNS name or a comma-separated list. Run `aether-ctl set masque_sni auto` to reset it. Restart with `aether-ctl restart`, then verify traffic with `aether-ctl check-ip`.
+- Review manual commands before upgrading. Both `--protocol warp` and `--protocol=warp` now select WireGuard. Use `--masque` for MASQUE. Pass `--accept-warp-wireguard` only after confirming WireGuard is intended. Check the router clock and CA bundle for Zero Trust login and bridge downloads.
+- Roll back with `aether-ctl change-version v2.4.0 --start`. The client retains the new settings and SNI lists and omits them on older cores.
+
 This client integrates the Aether core with OpenWrt. It installs the Aether
 binary, a procd service, the `aether-ctl` command, and a LuCI page under
 **Services -> Aether**.
@@ -53,8 +64,8 @@ endpoint and avoids a full scan when possible.
   Cloudflare loc is unwanted before SOCKS opens, then recheck on a timer.
   `!IR` (the fresh-install default) refuses Iranian exits; `!IR,AZ,RU` is a
   deny list; `DE,SE` is an allow list; `off`/`auto`/empty disables the check.
-  While the core hunts another edge, SOCKS stays closed — the watchdog uses a
-  180s startup grace floor so a 120s grace cannot kill a still-legal hunt.
+  A listening SOCKS port may queue requests while the core hunts for a suitable exit.
+  Check the exit and make a real request before relying on the connection.
 - **HTTP/2 Mode** and **H2 Peer** apply to MASQUE and MIM. Use HTTP/2 when
   UDP/QUIC is blocked.
 - **TLS Fragmentation** applies to MASQUE/MIM HTTP/2 when its handshake is blocked.
@@ -82,8 +93,18 @@ endpoint and avoids a full scan when possible.
 - **Quick Reconnect** rechecks the cached endpoint before scanning.
 - **Data-plane Watchdog** periodically tests traffic through SOCKS5. After
   repeated failures it terminates the stuck core and lets procd start a clean
-  instance. Install `curl` to enable it. With `exit_loc` active, startup grace
-  is at least 180 seconds.
+  instance. Install `curl` to enable it.
+- **Wait for WARP Connection** (`watchdog_wait_ready`, on by default) checks
+  the current core PID's logs. Registration and retries reset the failure count.
+  In modern gool, the outer MASQUE tunnel alone cannot start the timer.
+  After the final tunnel connects, the watchdog waits `watchdog_startup_grace`
+  (default 120 seconds) before counting failed probes. Without a readiness
+  message it can confirm connectivity through a successful SOCKS request.
+  A core stuck registering can wait indefinitely. Inspect `logread -e aether`.
+  For the old process-start timer, run `aether-ctl set watchdog_wait_ready 0`
+  and restart Aether. Set it to 1 to switch back. Tor-only and Psiphon-only
+  always use the process-start timer, with a 180-second minimum for an active
+  exit policy.
 - **Log Traffic Stats** (core v2.1+) writes bytes up/down and uptime to syslog
   (`logread -e aether`). Off by default.
 
@@ -278,7 +299,7 @@ If the Tor listener accepts connections but bootstrap never completes, look
 for `problem with filesystem permissions` in `logread -e aether`: Arti
 refuses state whose ancestor directories are not root-owned or are
 group/world-writable (stock OpenWrt images and tar overlays both break this).
-The service repairs `/` and `/etc` automatically on every Tor-enabled start.
+The service logs a warning for unsafe permissions on `/` or `/etc`. Review these directories before restarting Tor.
 
 ## Psiphon (core v2.1+)
 
@@ -364,7 +385,7 @@ aether-ctl set psiphon_mode tunnel              # Psiphon through WARP (v2.1+)
 aether-ctl set command_mode manual               # custom core arguments
 aether-ctl set custom_command '--bind 0.0.0.0:1819 --wg'  # space-separated
 aether-ctl passwall add-node          # create a socks node pointing at Aether
-aether-ctl set upstream_proxy socks5://192.168.1.9:1082
+aether-ctl set upstream_proxy socks5://192.0.2.10:1082
 aether-ctl update
 aether-ctl change-version v1.5.0 --start
 aether-ctl update --version v1.5.0 --start
@@ -387,16 +408,16 @@ existing configuration by default, refreshes LuCI caches, and restarts the
 required web services.
 
 ```sh
-wget -qO /tmp/aether-install.sh https://raw.githubusercontent.com/moein8668-git/aether-openwrt-client/main/install.sh
-chmod +x /tmp/aether-install.sh
-/tmp/aether-install.sh --start
+setup=$(wget -qO- https://raw.githubusercontent.com/moein8668-git/aether-openwrt-client/main/setup.sh) && sh -c "$setup" aether --start
 ```
 
-The installer lists up to five newest stable core releases from v1.5.0 onward
-and defaults to v2.4.0. For automation use `--non-interactive`; add
+Select the client by number or tag. Enter selects main. To preview a client without installing, use `aether-ctl update --client v0.10.0 --check`. Back up before downgrading. Old releases use their own defaults and migration rules.
+
+The v0.12 installer lists up to five newest stable core releases from v1.5.0 onward
+and defaults to v2.5.0. For automation use `--non-interactive`; add
 `--version vX.Y.Z` to choose a valid published release from v1.5.0 onward.
-`aether-ctl update` fetches the latest repository updater and runs the same
-installer flow; `aether-ctl change-version vX.Y.Z` is the explicit shortcut for
+`aether-ctl update` uses the same client picker. Add `--client main` to skip it.
+`aether-ctl change-version vX.Y.Z` is the explicit shortcut for
 switching core versions. Before starting and before LuCI renders its form, the
 client detects the installed core. v1.5 hides and does not pass the v1.6-only
 HTTP CONNECT proxy, MASQUE startup deadline, and core log-level options. v1.6
@@ -417,9 +438,7 @@ browser. Browser JavaScript caches can keep the previous page.
 Normal removal keeps configuration and identities:
 
 ```sh
-wget -qO /tmp/aether-uninstall.sh https://raw.githubusercontent.com/moein8668-git/aether-openwrt-client/main/uninstall.sh
-chmod +x /tmp/aether-uninstall.sh
-/tmp/aether-uninstall.sh
+setup=$(wget -qO- https://raw.githubusercontent.com/moein8668-git/aether-openwrt-client/main/setup.sh) && sh -c "$setup" aether --uninstall
 ```
 
 Use `--purge` only when you also want to delete `/etc/config/aether` and
@@ -435,9 +454,8 @@ Use `--purge` only when you also want to delete `/etc/config/aether` and
 - If the service is running but traffic fails, wait for the watchdog or use
   `aether-ctl restart`.
 - Tor listening on `:1820` but never connecting: look for `problem with
-  filesystem permissions` in the log. The service self-repairs `/` and
-  `/etc` ownership/modes on Tor-enabled starts; then Tor still needs minutes
-  to bootstrap (longer over multi-hop tunnels).
+  filesystem permissions` in the log. Check the ownership and permissions
+  of Tor's state directory and its parents. Bootstrap can take several minutes.
 - Manual command mode: the core runs exactly your arguments — a missing
   `--tor` means no Tor even with `tor_mode=tunnel` set, and a pasted binary
   path is stripped, not duplicated. Pasting the full shown command used to
@@ -445,9 +463,7 @@ Use `--purge` only when you also want to delete `/etc/config/aether` and
 - `aether-ctl test <host>` printing the help page means the installed
   `aether-ctl` predates the `test` dispatch (update the client files); the
   tunnel itself is unaffected — `check-ip` still proves it.
-- Deploying the `files/` overlay as root resets `/` and `/etc` to the
-  archived mode (Windows tars store `0777`), which re-breaks Tor's
-  permission check — restart the service afterwards so the self-repair runs.
+- When deploying the overlay, copy individual files to avoid changing system directory permissions.
 - A blank LuCI page with `TypeError: Class must be a descendant of
   CBIAbstractValue` means a cached page referencing a widget your form.js
   lacks — hard-refresh (`Ctrl+F5`).

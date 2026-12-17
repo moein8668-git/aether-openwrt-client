@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1200" height="320" viewBox="0 0 1200 320" role="img" aria-labelledby="title">
+  <title id="title">Aether OpenWrt Client</title>
+  <defs>
+    <linearGradient id="sea" x2="1" y2=".15">
+      <stop stop-color="#edf7ff"/><stop offset=".5" stop-color="#fff"/><stop offset="1" stop-color="#e6fcf8"/>
+    </linearGradient>
+    <linearGradient id="wave" x1=".3" y1=".6" x2=".9" y2=".4">
+      <stop stop-color="#0053fa"/><stop offset="1" stop-color="#00d5b4"/>
+    </linearGradient>
+    <linearGradient id="fold" x1="0" y1="1" x2=".8" y2=".4">
+      <stop stop-color="#00d6b1"/><stop offset="1" stop-color="#0068fd"/>
+    </linearGradient>
+    <path id="line" d="M-10 100C90 100 65 320 450 345M780 355C1070 320 1065 30 1210 55"/>
+    <g id="set">
+      <use xlink:href="#line"/><use xlink:href="#line" y="9"/><use xlink:href="#line" y="18"/><use xlink:href="#line" y="27"/>
+    </g>
+  </defs>
+  <rect width="1200" height="320" rx="20" fill="url(#sea)"/>
+  <g fill="none" stroke="url(#wave)" opacity=".2">
+    <use xlink:href="#set"/><use xlink:href="#set" y="36"/><use xlink:href="#set" y="72"/><use xlink:href="#set" y="108"/>
+  </g>
+  <g transform="translate(61 -66) scale(.275)" fill="#0051fa">
+    <path d="M656 945L888 476Q915 425 973 425H1068Q1127 425 1155 476L1268 700Q1177 695 1086 746L1019 605 843 965Q730 1009 656 945"/>
+    <path fill="url(#wave)" d="M656 945Q809 1041 1019 830Q1253 624 1484 835L1445 873Q1272 695 1067 843Q831 1062 656 945M1060 890Q1248 727 1421 899L1383 936Q1260 805 1060 890"/>
+    <path fill="#00d4b1" d="M1124 973Q1272 858 1383 935L1516 1206H1315Q1249 1206 1218 1150Z"/>
+    <path fill="url(#fold)" d="M1124 973Q1263 830 1383 935Q1274 895 1148 1018Z"/>
+    <path d="M532 1206L574 1117 867 1029C1042 1005 1196 776 1383 935C1179 823 960 1206 750 1206Z"/>
+    <path fill="url(#fold)" d="M574 1117L656 945Q738 1041 867 1029C1005 1015 1125 865 1267 881C1071 874 932 1223 574 1117"/>
+    <path fill="#00d4b1" d="M574 1117L656 945Q738 1041 867 1029Q722 1149 574 1117"/>
+  </g>
+  <g transform="translate(541 87)" fill="none" stroke="#071933" stroke-width="6">
+    <path d="M0 80L35 0H39L74 80M12 55H62M149 0H100V80H151M100 36H144M171 0H235M203 0V82M263-3V83M320-3V83M263 36H320M408 0H358V80H409M358 36H402M441 83V0H470C510 0 510 53 470 53H441M477 53L497 82"/>
+  </g>
+  <text x="790" y="235" text-anchor="middle" font-family="Arial, sans-serif" font-size="44" letter-spacing="4" fill="#0051fa">OpenWrt <tspan fill="#071933">Client</tspan></text>
+</svg>

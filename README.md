@@ -1,10 +1,14 @@
+[![Aether OpenWrt Client](assets/aether-banner.svg)](assets/aether-logo.png)
+
 [فارسی](README-fa.md) | [English](README.md)
 
 Quick guide: [English client guide](CLIENT-GUIDE.en.md) | [راهنمای فارسی](CLIENT-GUIDE.fa.md)
 
 # Aether OpenWrt Client
 
-**Client release: v0.10.0**
+**Client release: v0.12.0**
+
+Review manual commands before upgrading. Core 2.5 interprets `--protocol warp` as WireGuard. See the [client guide](CLIENT-GUIDE.en.md) for HTTP/3 handshake helpers, NAT64 and SNI lists. Roll back with `aether-ctl change-version v2.4.0 --start`.
 
 OpenWrt integration for [Aether](https://github.com/CluvexStudio/Aether) — a censorship circumvention client.
 
@@ -14,19 +18,21 @@ OpenWrt integration for [Aether](https://github.com/CluvexStudio/Aether) — a c
 
 - **OpenWrt 24.10 or newer** (musl libc; uses apk on 25.12+, opkg on 24.10 and older)
 - Tested on OpenWrt 25.12.5 (x86_64)
-- ~10 MB free disk space
+- Enough free storage for the core and selected transports. During upgrades, allow extra space in `/tmp` for downloads and a backup of files being replaced.
 - Architectures: x86_64, arm64 (aarch64), armv7
 
 ## Install (one line)
 
 ```sh
-wget -qO /tmp/aether-install.sh https://raw.githubusercontent.com/moein8668-git/aether-openwrt-client/main/install.sh && chmod +x /tmp/aether-install.sh && /tmp/aether-install.sh --start
+setup=$(wget -qO- https://raw.githubusercontent.com/moein8668-git/aether-openwrt-client/main/setup.sh) && sh -c "$setup" aether --start
 ```
 
-During install you will be asked:
+Choose the client first. Enter selects `main`. Type a menu number or a release tag to install a published snapshot. The selected installer then asks for the core version. Back up configuration and identities before downgrading. Historical releases use their original installer and safety checks.
+
+The following prompts and defaults apply to client v0.12. Older tags have their own core defaults.
 
 - **Aether core version**: the newest stable releases from v1.5.0 onward are
-  shown (up to five). Press Enter for the v2.4.0 default, select a listed
+  shown (up to five). Press Enter for the v2.5.0 default, select a listed
   release, or type a valid v1.5.0-or-newer `vX.Y.Z` version.
 - **Install curl?** Defaults to **Yes**. curl enables LuCI connection tests and end-to-end watchdog recovery. Use `--no-curl` to skip it; the tunnel will work, but the watchdog will not start.
 
@@ -49,7 +55,7 @@ During install you will be asked:
   - Passwall2 integration: warning when Passwall2 proxies router-local traffic (`localhost_proxy=1`), one-click disable, and one-click creation of a Passwall2 socks node pointing at Aether
   - Full configuration (protocol, scan mode, obfuscation, HTTP/2, etc.)
   - Custom Command section: generated/manual core command line with the current procd command preview
-- **Recovery watchdog**: verifies traffic through SOCKS5 and restarts only a stuck core process after repeated failures
+- **Recovery watchdog** checks traffic through SOCKS5. **Wait for WARP Connection** (`watchdog_wait_ready=1` by default) pauses failure counting while registering and starts the grace period after the full tunnel connects.
 - **Upstream proxy chaining** (core v1.7+): dial out through another SOCKS5/HTTP proxy before reaching Cloudflare (passed via `--upstream`)
 - **ECH** (core v1.9+): optional encrypted ClientHello configuration
 - **Core v2**: MASQUE-in-MASQUE, user-selectable QUIC v2 opener, and Tor modes for Tor-enabled core packages
@@ -61,21 +67,18 @@ During install you will be asked:
 ## Install options
 
 ```sh
-/tmp/aether-install.sh                 # install only
-/tmp/aether-install.sh --start         # install and start now
-/tmp/aether-install.sh --force-config  # overwrite existing config
-/tmp/aether-install.sh --no-curl       # skip curl installation prompt
-/tmp/aether-install.sh --version v1.5.0 --start
-/tmp/aether-install.sh --non-interactive --start  # use v2.4.0, no prompts
+# Download and check a release without installing
+setup=$(wget -qO- https://raw.githubusercontent.com/moein8668-git/aether-openwrt-client/main/setup.sh) && sh -c "$setup" aether --client v0.10.0 --check
+
+# Pin both client and core without prompts
+setup=$(wget -qO- https://raw.githubusercontent.com/moein8668-git/aether-openwrt-client/main/setup.sh) && sh -c "$setup" aether --client v0.10.0 --version v2.4.0 --non-interactive --start
 ```
 
 ## Uninstall
 
 ```sh
-wget -qO /tmp/aether-uninstall.sh https://raw.githubusercontent.com/moein8668-git/aether-openwrt-client/main/uninstall.sh
-chmod +x /tmp/aether-uninstall.sh
-/tmp/aether-uninstall.sh           # remove application files; keep config and identities
-/tmp/aether-uninstall.sh --purge   # also permanently remove config and identity data
+setup=$(wget -qO- https://raw.githubusercontent.com/moein8668-git/aether-openwrt-client/main/setup.sh) && sh -c "$setup" aether --uninstall
+# Append --purge to permanently delete configuration and identities too.
 ```
 
 ## CLI commands
@@ -95,7 +98,9 @@ aether-ctl passwall status            # show Passwall2 state and matching nodes
 aether-ctl passwall localhost off     # stop Passwall2 proxying router-local traffic
 aether-ctl passwall add-node          # create a socks node -> Aether (e.g. 127.0.0.1:1819)
 aether-ctl version
-aether-ctl update                       # fetch latest client updater, keep v2.4.0 default
+aether-ctl update                       # choose client, then core
+aether-ctl update --client v0.10.0 --version v2.4.0 --non-interactive --start
+aether-ctl update --client main --check # inspect the client without installing
 aether-ctl change-version v1.5.0 --start
 aether-ctl update --version v1.5.0 --start
 aether-ctl set tor_mode tunnel            # Tor through WARP (v2.0.0+ Tor build)
@@ -103,7 +108,7 @@ aether-ctl set exit_loc '!IR'             # refuse Iranian WARP exits (v2.1.0+)
 aether-ctl set psiphon_mode tunnel        # Psiphon through WARP (v2.1.0+)
 aether-ctl set command_mode manual        # use your own core arguments
 aether-ctl set custom_command '--bind 0.0.0.0:1819 --wg'  # space-separated args
-aether-ctl set upstream_proxy socks5://192.168.1.9:1082  # chain via another proxy (v1.7+)
+aether-ctl set upstream_proxy socks5://192.0.2.10:1082  # chain via another proxy (v1.7+)
 aether-ctl set gool_mode classic          # WireGuard-in-WireGuard gool (v2.3+; default modern)
 aether-ctl register all                   # register identities without starting (v2.3+)
 aether-ctl set masque_sni www.cloudflare.com  # MASQUE TLS server name (v2.4+)
@@ -112,15 +117,22 @@ aether-ctl set scan_mode verified         # quiet scan (v2.4+)
 
 ## Updates
 
-`aether-ctl update` downloads the latest `update.sh` from this repository and
-re-runs the installer. Existing `/etc/config/aether` and valid identities in
-`/etc/aether` are preserved unless `--force-config` is supplied. The core
-archive is always verified against the matching upstream SHA-256 file.
+Apply or discard pending Aether changes before updating. The v0.12 installer backs up the files it will replace under `/tmp` before stopping the service. A failed file replacement triggers rollback. Allow free RAM for the backup. Keep an independent backup for power loss or forced termination.
+
+The watchdog resets its failure count and grace period when a replacement tunnel becomes ready, even if the core PID stays the same.
+
+Both `aether-ctl update` and `update.sh` use the client picker in `setup.sh`.
+Enter selects `main`. With `--non-interactive`, the defaults are `main` and
+its default core. Pin either with `--client` or `--version`. The `--check`
+option downloads and checks the client files only. It skips core installation.
+`change-version` uses `main` and skips the client menu.
+Back up before downgrading. Older installers have their own migration rules.
+Older CLIs may reject `--client`. Use the one-line installer in that case.
 
 ## Core compatibility
 
-Client release **v0.10.0** supports Aether core **v1.5.0 and newer** and defaults
-to **v2.4.0**. The client detects the installed core before starting the
+Client release **v0.12.0** supports Aether core **v1.5.0 and newer** and defaults
+to **v2.5.0**. The client detects the installed core before starting the
 service and before rendering the LuCI form, then applies the matching
 capability profile:
 
@@ -177,6 +189,7 @@ aether-ctl change-version v1.9.0 --start
 aether-ctl change-version v2.0.0 --start
 aether-ctl change-version v2.1.0 --start
 aether-ctl change-version v2.4.0 --start
+aether-ctl change-version v2.5.0 --start
 ```
 
 The preserved UCI configuration may contain options unavailable to the
@@ -207,28 +220,17 @@ can keep the previous interface.
 
 ## Manual update (from your PC)
 
-If you have the repo cloned locally and want to push updated files to your router without going through GitHub:
+From the repository root in a POSIX shell, replace only the client files on an existing installation. Set the router address first. This preserves UCI and identities, keeps the installed core and restarts Aether. For a full upgrade with migrations, use the installer instead.
 
 ```sh
-# Create a tarball of the files directory
-cd aether-openwrt-client
-tar czf /tmp/aether-files.tar.gz files/
-
-# Transfer to router (OpenWrt doesn't have scp server, use wget from router)
-# On your PC, serve the file temporarily:
-python -m http.server 8888 --directory /tmp
-
-# On the router:
-wget -O /tmp/aether-files.tar.gz http://<your-pc-ip>:8888/aether-files.tar.gz
-tar xzf /tmp/aether-files.tar.gz -C /
-/etc/init.d/aether restart
-/etc/init.d/rpcd restart
-```
-
-Or just re-run the install script (it always fetches the latest files from GitHub):
-
-```sh
-wget -qO /tmp/aether-install.sh https://raw.githubusercontent.com/moein8668-git/aether-openwrt-client/main/install.sh && chmod +x /tmp/aether-install.sh && /tmp/aether-install.sh --start
+router=root@192.168.1.1
+tar -C files -cf - etc/init.d/aether usr/bin/aether-ctl usr/bin/aether-run \
+  usr/bin/aether-watchdog usr/share/aether/validate.sh \
+  usr/share/luci/menu.d/luci-app-aether.json usr/share/rpcd/acl.d/luci-app-aether.json \
+  www/luci-static/resources/view/aether.js |
+ssh "$router" 'tar -xf - -C / &&
+  chmod 755 /etc/init.d/aether /usr/bin/aether-ctl /usr/bin/aether-run /usr/bin/aether-watchdog &&
+  /etc/init.d/rpcd restart && /etc/init.d/aether restart'
 ```
 
 ## Using with Passwall 2 (Transparent Proxy)
@@ -267,8 +269,8 @@ needed:
   the listen address to `127.0.0.1:1819` for router-local use.
 - `curl` is optional (asked during install, defaults to Yes). It enables LuCI connection tests and the data-plane recovery watchdog.
 - Zero Trust service-token secrets are kept in the root-only UCI config and redacted from CLI and service command output.
-- Tor (core v2 Tor builds): controls are shown by Core version, but a Core package must also include Tor support. If `:1820` listens but Tor never connects, check `logread -e aether` for filesystem-permission errors — the service repairs `/` and `/etc` ownership/modes automatically on start. Verify with `aether-ctl check-tor` (expect `Tor: true IP: …`). Core v2.1 also fetches bridgedb through the WARP tunnel and can use onionoo relays (`tor_relays`).
-- Exit location (core v2.1): `exit_loc=!IR` refuses Iranian WARP exits before SOCKS opens and rechecks every minute; `off` (or an empty value) stores the literal `off` and disables the check — it is not re-enabled by the `!IR` install default. The watchdog keeps its 180s startup grace floor only while a policy is set.
+- Tor (core v2 Tor builds): controls are shown by Core version, but a Core package must also include Tor support. If `:1820` listens but Tor never connects, check `logread -e aether` for filesystem-permission errors — the service warns about unsafe permissions on `/` and `/etc` without changing them. Verify with `aether-ctl check-tor` (expect `Tor: true IP: …`). Core v2.1 also fetches bridgedb through the WARP tunnel and can use onionoo relays (`tor_relays`).
+- Exit location (core v2.1) uses `exit_loc=!IR` on fresh installs to reject Iranian WARP exits. Use `off` to disable the check. The 180-second grace minimum applies only to the process-start timer when an exit policy is active.
 - Psiphon (core v2.1): `psiphon_mode` is `off`/`tunnel`/`reverse`/`only`, same shape as Tor. Reverse requires a MASQUE-side carrier (MASQUE, MIM, or modern gool). `only` cannot be combined with `tor_mode=only`. Verify with `aether-ctl check-psiphon`. Needs the Psiphon binary in `/usr/bin/pt`.
 - Manual command mode bypasses every UCI option (including Tor): paste full commands or bare arguments; a leading `/usr/bin/aether(-run)` is stripped automatically. Probes read the manual binds; `check-tor` refuses fast when `--tor` is absent.
 - See [CLIENT-GUIDE.en.md](CLIENT-GUIDE.en.md) for the settings, protocols,

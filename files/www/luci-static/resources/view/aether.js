@@ -11,8 +11,9 @@
 'require uci';
 'require ui';
 'require view';
+'require validation';
 
-var AETHER_CLIENT_VERSION = 'v0.10.0';
+var AETHER_CLIENT_VERSION = 'v0.12.0';
 
 /* Obfuscation profiles from Aether core guide — depend on protocol. */
 var AETHER_PROFILES = {
@@ -122,6 +123,29 @@ function aetherCoreSupportsV24(version) {
 	return Number(m[1]) > 2 || (Number(m[1]) === 2 && Number(m[2]) >= 4);
 }
 
+function aetherCoreSupportsV25(version) {
+	var m = String(version || '').match(/(?:^|\s)v?(\d+)\.(\d+)\.(\d+)/);
+	return !!m && (Number(m[1]) > 2 || (Number(m[1]) === 2 && Number(m[2]) >= 5));
+}
+
+function aetherCheckHandshake(value) {
+	if (value && value.indexOf('@') >= 0)
+		return 'Use aether-ctl set handshake_via for a proxy with credentials';
+	if (!value || value === 'private' || /^[a-z]{2}$/i.test(value))
+		return true;
+	var m = value.match(/^(?:socks5h?|http):\/\/(?:[^@\/\s]+@)?(?:\[[\da-fA-F:.]+\]|[^:\/\[\]@\s]+):(\d{1,5})$/);
+	return (m && +m[1] >= 1 && +m[1] <= 65535) || 'Use a region like DE or a SOCKS5 or HTTP proxy URL with port';
+}
+
+function aetherCheckNat64(value, parseIPv6) {
+	if (!value || value === 'auto' || value === 'off')
+		return true;
+	return value.split(',').every(function(item) {
+		return /^(NL|GB|FI|US)$/i.test(item) ||
+			!!parseIPv6(item.replace(/\/96$/, '').replace(/^\[(.*)\]$/, '$1'));
+	}) || 'Use auto, off, NL, GB, FI, US or IPv6 /96 prefixes separated by commas';
+}
+
 /* Maps the stored protocol plus gool_mode to the profile/option family. */
 function aetherEffectiveProto(protocol, goolMode, supportsV23) {
 	if (protocol === 'gool' && supportsV23 && goolMode !== 'classic')
@@ -138,6 +162,8 @@ function aetherCheckDomain(value) {
 	if (/^[0-9.]+$/.test(value) ||
 	    !/^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$/.test(value))
 		return 'Use a DNS name such as www.cloudflare.com';
+	if (value.split('.').some(function(label) { return label.length > 63; }))
+		return 'A DNS label is longer than 63 characters';
 	if (String(value).length > 253)
 		return 'The name is longer than 253 characters';
 	return true;
@@ -307,13 +333,6 @@ var callRCInit = rpc.declare({
 	expect: {}
 });
 
-var callUCIGet = rpc.declare({
-	object: 'uci',
-	method: 'get',
-	params: [ 'config', 'section', 'option' ],
-	expect: {}
-});
-
 var callFileExec = rpc.declare({
 	object: 'file',
 	method: 'exec',
@@ -321,15 +340,13 @@ var callFileExec = rpc.declare({
 	expect: {}
 });
 
-function extractFromLogs(logs, pattern) {
-	if (!logs) return '';
-	var m = logs.match(pattern);
-	return m ? m[1] : '';
+function currentCoreLogs(logs, pid) {
+	if (!pid) return '';
+	return logs.split('\n').filter(function(line) {
+		return line.indexOf('aether-run[' + pid + ']:') >= 0 || line.indexOf('aether[' + pid + ']:') >= 0;
+	}).join('\n');
 }
 
-/* Like extractFromLogs but returns the last match. Modern gool opens an
- * internal helper SOCKS5 listener (random port) before the real one, so the
- * newest 'listening on' line is the one that reflects the configured address. */
 function extractLastFromLogs(logs, pattern) {
 	var re, flags, m, last = '';
 	if (!logs) return '';
@@ -346,10 +363,6 @@ function getServiceStatus() {
 			try {
 				var instances = res.aether.instances || {};
 				var inst = instances.core || instances.instance1;
-				if (!inst) {
-					var names = Object.keys(instances);
-					inst = names.length ? instances[names[0]] : null;
-				}
 				if (!inst)
 					return { running: false };
 				return { running: !!inst.running, pid: inst.pid, command: inst.command };
@@ -359,15 +372,7 @@ function getServiceStatus() {
 		}).catch(function() {
 			return { running: false };
 		}),
-		callUCIGet('aether', 'main', 'enabled').then(function(r) {
-			return (r && r.value != null) ? String(r.value).replace(/'/g, '') : '0';
-		}).catch(function() { return '0'; }),
-		callUCIGet('aether', 'main', 'protocol').then(function(r) {
-			return (r && r.value) ? String(r.value).replace(/'/g, '') : 'masque';
-		}).catch(function() { return 'masque'; }),
-		callUCIGet('aether', 'main', 'tor_mode').then(function(r) {
-			return (r && r.value) ? String(r.value).replace(/'/g, '') : 'off';
-		}).catch(function() { return 'off'; }),
+		uci.load('aether'),
 		// Read enough of the log to cover a full startup: a gool/MASQUE scan
 		// writes ~40-200 lines between "Starting Aether core" and the
 		// "socks5 server listening" marker, and the old 30-line window hid it.
@@ -376,45 +381,30 @@ function getServiceStatus() {
 		}).catch(function() { return ''; }),
 		callFileExec('/usr/bin/aether', [ '--version' ]).then(function(r) {
 			return (r && r.stdout) ? String(r.stdout).trim() : '';
-		}).catch(function() { return ''; }),
-		callUCIGet('aether', 'main', 'tor_bind').then(function(r) {
-			return (r && r.value) ? String(r.value).replace(/'/g, '') : '127.0.0.1:1820';
-		}).catch(function() { return '127.0.0.1:1820'; }),
-		callUCIGet('aether', 'main', 'psiphon_mode').then(function(r) {
-			return (r && r.value) ? String(r.value).replace(/'/g, '') : 'off';
-		}).catch(function() { return 'off'; }),
-		callUCIGet('aether', 'main', 'psiphon_bind').then(function(r) {
-			return (r && r.value) ? String(r.value).replace(/'/g, '') : '127.0.0.1:1821';
-		}).catch(function() { return '127.0.0.1:1821'; }),
-		callUCIGet('aether', 'main', 'exit_loc').then(function(r) {
-			return (r && r.value != null) ? String(r.value).replace(/'/g, '') : '';
-		}).catch(function() { return ''; }),
-		callUCIGet('aether', 'main', 'gool_mode').then(function(r) {
-			return (r && r.value) ? String(r.value).replace(/'/g, '') : 'modern';
-		}).catch(function() { return 'modern'; })
+		}).catch(function() { return ''; })
 	]).then(function(r) {
-		var svc = r[0], logs = r[4], version = r[5];
+		var svc = r[0], logs = currentCoreLogs(r[2], svc.pid), version = r[3];
 		return {
 			running: svc.running,
 			pid: svc.pid,
 			command: svc.command,
-			enabled: r[1],
-			protocol: r[2],
+			enabled: uci.get('aether', 'main', 'enabled') || '0',
+			protocol: uci.get('aether', 'main', 'protocol') || 'masque',
 			version: version.replace(/^aether\s+/i, ''),
-			torMode: r[3],
-			torBind: r[6],
-			psiphonMode: r[7],
-			psiphonBind: r[8],
-			exitLoc: r[9],
-			goolMode: r[10],
-			endpoint: extractFromLogs(logs, /using cloudflare edge ([0-9.:]+)/),
-			transport: extractFromLogs(logs, /MASQUE transport: ([^\s]+)/),
+			torMode: uci.get('aether', 'main', 'tor_mode') || 'off',
+			torBind: uci.get('aether', 'main', 'tor_bind') || '127.0.0.1:1820',
+			psiphonMode: uci.get('aether', 'main', 'psiphon_mode') || 'off',
+			psiphonBind: uci.get('aether', 'main', 'psiphon_bind') || '127.0.0.1:1821',
+			exitLoc: uci.get('aether', 'main', 'exit_loc') || '',
+			goolMode: uci.get('aether', 'main', 'gool_mode') || 'modern',
+			endpoint: extractLastFromLogs(logs, /using cloudflare edge ([0-9.:]+)/),
+			transport: extractLastFromLogs(logs, /MASQUE transport: ([^\s]+)/),
 			socks_addr: extractLastFromLogs(logs, /socks5 (?:server )?listening on ([^\s]+)/),
-			obfuscation: extractFromLogs(logs, /obfuscation profile: (\w+)/),
-			scan_mode: extractFromLogs(logs, /scan mode: (\w+)/),
-			identity: extractFromLogs(logs, /device=([^\s]+)/),
-			exit: extractFromLogs(logs, /exit:\s+([^\r\n]+)/),
-			logs: logs
+			obfuscation: extractLastFromLogs(logs, /obfuscation profile: (\w+)/),
+			scan_mode: extractLastFromLogs(logs, /scan mode: (\w+)/),
+			identity: extractLastFromLogs(logs, /device=([^\s]+)/),
+			exit: extractLastFromLogs(logs, /exit:\s+([^\r\n]+)/),
+			logs: r[2]
 		};
 	});
 }
@@ -682,6 +672,13 @@ return view.extend({
 		var el = E('div', {});
 
 		return getServiceStatus().then(function(st) {
+			if (uci.get('aether', 'main', 'handshake_via') === 'private') {
+				document.addEventListener('uci-applied', function() {
+					callFileExec('/usr/bin/aether-ctl', [ 'cleanup-handshake' ]).then(function(r) {
+						if (r.code) throw new Error('Could not clean up the private handshake URL');
+					}).catch(function(err) { ui.addNotification(null, E('p', {}, err.message)); });
+				});
+			}
 			var supportsV16 = aetherCoreSupportsV16(st.version);
 			var supportsV17 = aetherCoreSupportsV17(st.version);
 			var supportsV18 = aetherCoreSupportsV18(st.version);
@@ -689,7 +686,8 @@ return view.extend({
 			var supportsV20 = aetherCoreSupportsV20(st.version);
 			var supportsV21 = aetherCoreSupportsV21(st.version);
 			var supportsV23 = aetherCoreSupportsV23(st.version);
-			var supportsV24 = aetherCoreSupportsV24(st.version);
+		var supportsV24 = aetherCoreSupportsV24(st.version);
+		var supportsV25 = aetherCoreSupportsV25(st.version);
 			var tbl = E('table', { 'class': 'table' });
 
 			function row(label, val) {
@@ -720,7 +718,7 @@ return view.extend({
 					row('SOCKS5 Proxy', E('code', {}, st.socks_addr));
 				else if (st.running)
 					row('SOCKS5 Proxy', 'opening (waiting for tunnel validation)');
-				if (st.exit) row('Exit', st.exit);
+				if (st.exit) row('Last Reported Exit', st.exit);
 				if (st.identity) {
 					row('Device ID', E('code', {
 						'style': 'font-size:11px;word-break:break-all'
@@ -954,10 +952,11 @@ return view.extend({
 			el.appendChild(logSection);
 
 			// --- Real live log streaming ---
-			var logPollTimer = null;
+			var logPollTimer = null, logPending = false;
 
 			function fetchLatestLogs() {
-				if (isPaused) return;
+				if (isPaused || document.hidden || logPending) return;
+				logPending = true;
 				callFileExec('logread', [ '-e', 'aether', '-l', '50' ]).then(function(r) {
 					var logs = (r && r.stdout) ? r.stdout : '';
 					if (!logs) return;
@@ -1025,7 +1024,7 @@ return view.extend({
 					if (autoScroll) {
 						logContent.scrollTop = logContent.scrollHeight;
 					}
-				}).catch(function() {});
+				}).catch(function() {}).then(function() { logPending = false; });
 			}
 
 			// Poll every 2 seconds for new logs
@@ -1102,9 +1101,23 @@ return view.extend({
 				o.depends({ protocol: 'gool', gool_mode: 'modern' });
 			}
 
+			if (supportsV25) {
+				o = s.option(form.Value, 'nat64', 'gool NAT64',
+					'Auto tries gateways allowed by Exit Location, then falls back to direct. Handshake Via bypasses automatic NAT64. Use off, NL,GB,FI,US or IPv6 /96 prefixes.');
+				o.placeholder = 'auto';
+				o.retain = true;
+				o.depends({ protocol: 'gool', gool_mode: 'modern', command_mode: 'generated' });
+				o.validate = function(section_id, value) {
+					return aetherCheckNat64(value, function(ip) { return validation.parseIPv6(ip); });
+				};
+			}
+
 			o = s.option(form.Value, 'socks_listen', 'SOCKS5 Listen Address');
 			o.default = '0.0.0.0:1819';
-			o.datatype = 'ipaddrport';
+			o.datatype = 'ipaddrport(1)';
+			o.validate = function(section_id, value) {
+				return Number(value.split(':').pop()) > 0 || 'Use a port between 1 and 65535';
+			};
 			o.rmempty = false;
 
 			if (supportsV16) {
@@ -1157,7 +1170,9 @@ return view.extend({
 			}
 			if (supportsV24) {
 				el.appendChild(E('div', { 'class': 'alert-message notice' },
-					'Aether Core v2.4 compatibility mode: MASQUE SNI, WARP API reachability, TLS fingerprint tuning, the verified scan and strict upstream checking are available. Listeners open at start and queue clients until the tunnel validates, so an open SOCKS port no longer proves the tunnel is up.'));
+					(supportsV25 ? 'Core v2.5 supports HTTP/3 handshake helpers, opener selection, gool NAT64 and SNI lists. In manual mode --protocol warp selects WireGuard.' :
+						'Core v2.4 supports MASQUE SNI, WARP API settings and TLS tuning.') +
+					' Listeners queue clients until the tunnel validates. Use a proxy request to test connectivity.'));
 			}
 			if (!supportsV18) {
 				el.appendChild(E('div', { 'class': 'alert-message warning' },
@@ -1326,6 +1341,37 @@ return view.extend({
 			o.default = '0';
 			masqueOptionOpts.push(o);
 
+			if (supportsV25) {
+				var h3Options = [];
+				o = s.option(form.Value, 'handshake_via', 'Handshake Via',
+					'HTTP/3 over IPv4 only. Use a Psiphon region or a proxy URL for the initial handshake. Clear before enabling HTTP/2 or reverse modes. A proxy URL conflicts with Upstream Proxy.');
+				o.password = true;
+				o.validate = function(section_id, value) {
+					if (value === 'private' && uci.get('aether', section_id, 'handshake_via') !== 'private')
+						return 'Configure a private proxy with aether-ctl set handshake_via';
+					if (value && (value === 'private' || value.indexOf('://') >= 0) && this.map.lookupOption('upstream_proxy', section_id)[0].formvalue(section_id))
+						return 'Clear Upstream Proxy before using a handshake proxy';
+					return aetherCheckHandshake(value);
+				};
+				h3Options.push(o);
+				o = s.option(form.ListValue, 'opener', 'HTTP/3 Opener', 'Packet sent before the QUIC handshake.');
+				o.value('', 'Automatic');
+				o.value('stun', 'STUN');
+				o.value('quic-v2', 'QUIC v2');
+				o.value('off', 'Off');
+				h3Options.push(o);
+				h3Options.forEach(function(opt) {
+					opt.retain = true;
+					['masque', 'mim', 'gool'].forEach(function(proto) {
+						var dep = { protocol: proto, command_mode: 'generated', http2_mode: '0',
+							tor_mode: /^(off|tunnel)$/, psiphon_mode: /^(off|tunnel)$/ };
+						if (proto === 'gool')
+							dep.gool_mode = 'modern';
+						opt.depends(dep);
+					});
+				});
+			}
+
 			o = s.option(form.Value, 'h2_peer', 'H2 Peer',
 				'Manual destination for h2 mode (ip:port), leave empty for auto');
 			o.rmempty = true;
@@ -1351,9 +1397,17 @@ return view.extend({
 
 			if (supportsV24) {
 				o = s.option(form.Value, 'masque_sni', 'MASQUE SNI',
-					'TLS server name sent to the MASQUE gateway (core default www.cloudflare.com). Must be a DNS name, not an IP address.');
+					supportsV25 ? 'Use auto or comma-separated DNS names. The core selects a name per handshake.' : 'One DNS name. Lists require core v2.5.');
 				o.rmempty = true;
-				o.validate = function(section_id, value) { return aetherCheckDomain(value); };
+				o.validate = function(section_id, value) {
+					if (!supportsV25 && value === uci.get('aether', section_id, 'masque_sni'))
+						return true;
+					if (!value || !supportsV25)
+						return aetherCheckDomain(value);
+					return value === 'auto' || value.split(',').every(function(name) {
+						return name && aetherCheckDomain(name) === true;
+					}) || 'Use auto or comma-separated DNS names';
+				};
 				masqueOptionOpts.push(o);
 			}
 
@@ -1507,6 +1561,12 @@ return view.extend({
 			o = s.option(form.Flag, 'watchdog_enabled', 'Data-plane Watchdog',
 				'Recover a stuck tunnel after repeated end-to-end SOCKS5 probe failures (requires curl)');
 			o.default = '1';
+
+			o = s.option(form.Flag, 'watchdog_wait_ready', 'Wait for WARP Connection',
+				'Read core logs and start the grace period after the full tunnel connects. Registration never counts as a failure. With no readiness log, a successful SOCKS request confirms the connection. Disable to start the timer at process launch.');
+			o.default = '1';
+			o.rmempty = false;
+			o.depends('watchdog_enabled', '1');
 
 			o = s.option(form.Value, 'watchdog_interval', 'Watchdog Interval (s)');
 			o.default = '60';

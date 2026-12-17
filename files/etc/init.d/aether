@@ -9,209 +9,18 @@ STOP=10
 USE_PROCD=1
 PROG=/usr/bin/aether
 RUNNER=/usr/bin/aether-run
+. /usr/share/aether/validate.sh
 
-# Aether identity files: missing = provision new; empty/invalid = fatal TOML error.
-# MASQUE uses a sibling path (aether-masque.toml); wg/gool use the base path and
-# gool also needs aether-secondary.toml. Older installers created empty stubs.
-sanitize_identity_file() {
-	local f="$1"
-	[ -f "$f" ] || return 0
-	if ! grep -q 'device_id' "$f" 2>/dev/null; then
-		logger -t aether "Removing invalid identity stub (missing device_id): $f"
-		rm -f "$f"
-	fi
-}
-
-# Mirror Aether's derive_sibling_path: insert -<suffix> before the extension.
-identity_sibling() {
-	local base="$1" suffix="$2"
-	local dir name
-	dir="${base%/*}"
-	name="${base##*/}"
-	case "$name" in
-		*.*) echo "${dir}/${name%.*}-${suffix}.${name##*.}" ;;
-		*)   echo "${base}-${suffix}" ;;
-	esac
-}
-
-# v1.6 introduced HTTP CONNECT, the MASQUE startup deadline, and core log
-# controls. v1.7 added upstream proxy chaining (--upstream).
-# Newer core versions inherit the latest capability set until a later version
-# receives an explicit compatibility profile here.
-core_version() {
-	"$PROG" --version 2>/dev/null | awk 'NR == 1 {
-		for (i = 1; i <= NF; i++) {
-			version = $i
-			sub(/^v/, "", version)
-			if (version ~ /^[0-9]+\.[0-9]+\.[0-9]+/) {
-				print version
-				exit
-			}
-		}
-	}'
-}
-
-core_supports_v16() {
-	local version="$1" major minor rest
-	major="${version%%.*}"
-	rest="${version#*.}"
-	minor="${rest%%.*}"
-	[ "$major" -gt 1 ] 2>/dev/null ||
-		{ [ "$major" -eq 1 ] 2>/dev/null && [ "$minor" -ge 6 ] 2>/dev/null; }
-}
-
-core_supports_v17() {
-	local version="$1" major minor rest
-	major="${version%%.*}"
-	rest="${version#*.}"
-	minor="${rest%%.*}"
-	[ "$major" -gt 1 ] 2>/dev/null ||
-		{ [ "$major" -eq 1 ] 2>/dev/null && [ "$minor" -ge 7 ] 2>/dev/null; }
-}
-
-core_supports_v18() {
-	local version="$1" major minor rest
-	major="${version%%.*}"
-	rest="${version#*.}"
-	minor="${rest%%.*}"
-	[ "$major" -gt 1 ] 2>/dev/null ||
-		{ [ "$major" -eq 1 ] 2>/dev/null && [ "$minor" -ge 8 ] 2>/dev/null; }
-}
-
-core_supports_v19() {
-	local version="$1" major minor rest
-	major="${version%%.*}"
-	rest="${version#*.}"
-	minor="${rest%%.*}"
-	[ "$major" -gt 1 ] 2>/dev/null ||
-		{ [ "$major" -eq 1 ] 2>/dev/null && [ "$minor" -ge 9 ] 2>/dev/null; }
-}
-
-# v2 adds MASQUE-in-MASQUE, the QUIC v2 control, and optional Tor modes.
-core_supports_v20() {
-	local version="$1" major
-	major="${version%%.*}"
-	[ "$major" -ge 2 ] 2>/dev/null
-}
-
-# v2.1 adds exit-location policy, Psiphon, Tor relays/HTTP, and --stats.
-core_supports_v21() {
-	local version="$1" major minor rest
-	major="${version%%.*}"
-	rest="${version#*.}"
-	minor="${rest%%.*}"
-	[ "$major" -gt 2 ] 2>/dev/null ||
-		{ [ "$major" -eq 2 ] 2>/dev/null && [ "$minor" -ge 1 ] 2>/dev/null; }
-}
-
-# v2.3 splits gool: --gool is WireGuard carried inside MASQUE and the older
-# WireGuard-in-WireGuard transport moved to --gool-classic. It also adds
-# --gool-peer, --register, --tls-verify, --tls-ciphers, --ech-dns/--ech-domain.
-core_supports_v23() {
-	local version="$1" major minor rest
-	major="${version%%.*}"
-	rest="${version#*.}"
-	minor="${rest%%.*}"
-	[ "$major" -gt 2 ] 2>/dev/null ||
-		{ [ "$major" -eq 2 ] 2>/dev/null && [ "$minor" -ge 3 ] 2>/dev/null; }
-}
-
-# v2.4 adds --masque-sni, --api-address/--api-host/--api-sni, the rest of the
-# TLS fingerprint options, held listeners, and refuses an undialable --upstream.
-core_supports_v24() {
-	local version="$1" major minor rest
-	major="${version%%.*}"
-	rest="${version#*.}"
-	minor="${rest%%.*}"
-	[ "$major" -gt 2 ] 2>/dev/null ||
-		{ [ "$major" -eq 2 ] 2>/dev/null && [ "$minor" -ge 4 ] 2>/dev/null; }
-}
-
-# Validate --upstream the way core 2.4 does before it will start:
-# [scheme://][user:pass@]host:port with port 1-65535. Schemes: socks5,
-# socks5h, http. https is accepted only without credentials. Core 2.3 and
-# older silently connected around a proxy they could not dial; refusing here
-# keeps that from ever happening on any core version.
-valid_upstream() {
-	local url="$1" scheme="" rest hostport host port
-	[ -n "$url" ] || return 1
-	case "$url" in
-		*://*)
-			scheme="${url%%://*}"
-			rest="${url#*://}"
-			;;
-		*) rest="$url" ;;
-	esac
-	case "$scheme" in
-		''|socks5|socks5h|http) ;;
-		https)
-			case "$rest" in *@*) return 1 ;; esac ;;
-		*) return 1 ;;
-	esac
-	rest="${rest%%/*}"
-	hostport="${rest##*@}"
-	[ -n "$hostport" ] || return 1
-	case "$hostport" in
-		'['*']:'*)
-			host="${hostport%%]:*}"
-			host="${host#[}"
-			port="${hostport##*]:}"
-			;;
-		'['*) return 1 ;;
-		*:*)
-			host="${hostport%:*}"
-			port="${hostport##*:}"
-			case "$host" in *:*) return 1 ;; esac
-			;;
-		*) return 1 ;;
-	esac
-	[ -n "$host" ] || return 1
-	case "$port" in ''|*[!0-9]*) return 1 ;; esac
-	[ "$port" -ge 1 ] 2>/dev/null && [ "$port" -le 65535 ] 2>/dev/null
-}
-
-# Automatic performance profile from total RAM. Thresholds follow the
-# measured RSS table in CLIENT-GUIDE.en.md (core 1.9.0, x86_64): peak RSS
-# stays under the next-lower boundary with headroom for id-load spikes.
-select_perf_profile() {
-	local total_kb
-	total_kb="$(awk '/^MemTotal/ {print $2}' /proc/meminfo 2>/dev/null)"
-	case "$total_kb" in
-		''|*[!0-9]*) echo "low"; return ;;
-	esac
-	if [ "$total_kb" -lt 262144 ]; then
-		echo "low"
-	elif [ "$total_kb" -lt 786432 ]; then
-		echo "medium"
-	else
-		echo "high"
-	fi
-}
-
-# Core v2's embedded Tor (Arti) refuses its persistent state unless every
-# ancestor directory is root-owned and free of group/other write bits
-# (fs-mistrust). OpenWrt images ship / and /etc owned by the firmware build
-# UID, and tar overlays extracted as root reset their mode to the archived
-# (Windows: 0777) value, so repair both when Tor is on.
-fix_tor_state_owners() {
-	local d out owner perms fixed
+# Arti checks parent directories. Their permissions belong to the administrator.
+check_tor_parents() {
+	local d
 	for d in / /etc; do
-		fixed=0
-		out="$(ls -lad "$d" 2>/dev/null)"
-		owner="$(echo "$out" | awk '{print $3}')"
-		perms="$(echo "$out" | awk '{print $1}')"
-		if [ -n "$owner" ] && [ "$owner" != "root" ] && [ "$owner" != "0" ]; then
-			chown root:root "$d" 2>/dev/null && fixed=1
-		fi
-		case "$perms" in
-			?????w*|????????w*) chmod 755 "$d" 2>/dev/null && fixed=1 ;;
-		esac
-		if [ "$fixed" -eq 1 ]; then
-			logger -t aether "Repaired $d ownership/permissions for Tor state"
-		fi
+		ls -ldn "$d" | awk '$3 != 0 || $1 ~ /^.....w|^........w/ { exit 1 }' ||
+			logger -t aether "Tor may reject $d: check root ownership and group/other write permissions"
 	done
 }
-# instance with respawn/logging, then start the data-plane watchdog.
+
+# Finish the core instance, then start the data-plane watchdog.
 finish_service_instances() {
 	# Reset the crash counter after 30 seconds of healthy runtime. The old
 	# one-hour threshold permanently stopped recovery after several unrelated
@@ -263,6 +72,56 @@ append_tls_options() {
 	done
 }
 
+settings_error() {
+	logger -t aether "ERROR: $*"
+	echo "aether: $*" >&2
+	return 1
+}
+
+# Called before opening a procd instance. Ignore settings for inactive transports.
+check_transport_option() {
+	[ -z "$2" ] || valid_v25_option "$1" "$2" || settings_error "Invalid $1"
+}
+
+prepare_transport() {
+	valid_listener "$socks_listen" || { settings_error 'Invalid socks_listen (use IP:port or [IPv6]:port, port 1-65535)'; return 1; }
+	[ "$reverse_ok" = 1 ] && [ "$supports_v24" = 1 ] || return 0
+	if ! core_supports_v25 "$installed_version"; then
+		case "$masque_sni" in
+			*,*|auto) logger -t aether 'Ignoring v2.5 masque_sni on older core'; masque_sni="" ;;
+		esac
+		return 0
+	fi
+	case "$tor_mode:$psiphon_mode" in only:*|*:only) return 0 ;; esac
+	if [ "$gool_modern" = 1 ]; then
+		config_get nat64 main nat64 ''
+	fi
+	config_get handshake_via main handshake_via ''
+	case "$handshake_via" in
+		*@*) settings_error 'Store authenticated handshake_via through aether-ctl set'; return 1 ;;
+	esac
+	case "$http2_mode:$tor_mode:$psiphon_mode" in
+		1:*|*:reverse:*|*:*:reverse)
+			[ -z "$handshake_via" ] || { settings_error 'handshake_via requires HTTP/3 (disable HTTP/2 and reverse modes)'; return 1; } ;;
+		*) config_get opener main opener '' ;;
+	esac
+	check_transport_option masque_sni "$masque_sni" &&
+		check_transport_option opener "$opener" &&
+		check_transport_option nat64 "$nat64" &&
+		check_transport_option handshake_via "$handshake_via" || return 1
+	[ -n "$handshake_via" ] || return 0
+	if [ "$ip_version" = ipv6 ] || [ "${peer#\[}" != "$peer" ] ||
+	   { [ "$protocol" = mim ] && [ "${mim_outer#\[}" != "$mim_outer" ]; }; then
+		settings_error 'handshake_via requires an IPv4 peer'
+		return 1
+	fi
+	case "$handshake_via" in
+		??) [ -x /usr/bin/pt/psiphon-tunnel-core ] || { settings_error 'handshake_via region needs Psiphon'; return 1; } ;;
+		*) [ -z "$upstream_proxy" ] || { settings_error 'A handshake proxy conflicts with upstream_proxy'; return 1; } ;;
+	esac
+	[ -x "$RUNNER" ] || { settings_error 'Missing aether-run for handshake_via'; return 1; }
+}
+
 start_service() {
 	config_load aether
 
@@ -273,7 +132,7 @@ start_service() {
 	local no_data_check config_path log_level
 	local no_profile_retry team access_id access_secret access_token
 	local upstream_proxy perf_profile wiw_outer wiw_inner mim_outer mim_inner mim_peers
-	local quic_v2 ech tor_mode tor_bind tor_dir tor_bridges masque_identity_path
+	local quic_v2 ech tor_mode tor_bind tor_dir tor_bridges
 	local tor_relays tor_relay_ports tor_bridge_file tor_http
 	local exit_loc exit_loc_secs stats stats_secs
 	local psiphon_mode psiphon_bind psiphon_http psiphon_front psiphon_region psiphon_dir
@@ -283,6 +142,7 @@ start_service() {
 	local ech_dns ech_domain gool_modern reverse_ok
 	local installed_version supports_v16 supports_v17 supports_v18 supports_v19 supports_v20 supports_v21
 	local supports_v23 supports_v24
+	local opener="" nat64="" handshake_via=""
 
 	installed_version="$(core_version)"
 	if [ -z "$installed_version" ]; then
@@ -412,6 +272,20 @@ start_service() {
 		echo "aether: Zero Trust team needs access_token or access_id/access_secret" >&2
 	    return 1
 	fi
+	if [ "$command_mode" = "manual" ]; then
+		manual_args="$custom_command"
+		case "$manual_args" in
+			"$RUNNER "*|"$PROG "*) manual_args="${manual_args#* }" ;;
+			"$RUNNER"|"$PROG") manual_args="" ;;
+		esac
+		if [ -z "$manual_args" ]; then
+			logger -t aether "Manual command mode with empty custom_command; falling back to generated flags"
+			command_mode=generated
+		elif core_supports_v25 "$installed_version" && ! valid_manual_transport "$manual_args"; then
+			settings_error 'Check manual --bind or use generated mode for an authenticated handshake proxy'
+			return 1
+		fi
+	fi
 	# Core v2.4 refuses an --upstream it cannot dial (no port, port 0, unknown
 	# kind) at startup, and older cores silently connected around it. Refuse
 	# here on every core so a typo is a clear log line, never a crash loop or
@@ -437,6 +311,9 @@ start_service() {
 		reverse_ok=1
 	fi
 
+	if [ "$command_mode" != manual ]; then
+		prepare_transport || return 1
+	fi
 	local command="$PROG"
 	if [ -x "$RUNNER" ]; then
 		command="$RUNNER"
@@ -446,15 +323,7 @@ start_service() {
 	fi
 
 	mkdir -p "$(dirname "$config_path")" 2>/dev/null
-	# Drop empty stubs so all transports can provision; keep valid identity files.
-	# MIM's inner identity is the secondary sibling of the MASQUE identity.
-	masque_identity_path="$(identity_sibling "$config_path" masque)"
-	sanitize_identity_file "$config_path"
-	sanitize_identity_file "$(identity_sibling "$config_path" secondary)"
-	sanitize_identity_file "$masque_identity_path"
-	sanitize_identity_file "$(identity_sibling "$masque_identity_path" secondary)"
-	# Modern gool keeps its WireGuard key beside the MASQUE identity.
-	sanitize_identity_file "$(identity_sibling "$masque_identity_path" gool)"
+	remove_empty_identities "$config_path" || return 1
 
 	procd_open_instance "core"
 	procd_set_param command "$command"
@@ -462,31 +331,19 @@ start_service() {
 	# generated flags. Still launched through aether-run so Zero Trust
 	# secrets stay in the environment, never on the command line.
 	if [ "$command_mode" = "manual" ]; then
-		manual_args="$custom_command"
-		# Accept the full command as shown in LuCI/ubus: drop a leading
-		# binary path so it is never passed twice (which makes the core
-		# dump --help in a crash loop).
+		local w had_f
+		case "$-" in *f*) had_f=1 ;; *) had_f=0 ;; esac
+		set -f
+		for w in $manual_args; do
+			procd_append_param command "$w"
+		done
+		[ "$had_f" -eq 0 ] && set +f
 		case "$manual_args" in
-			"$RUNNER "*|"$PROG "*) manual_args="${manual_args#* }" ;;
-			"$RUNNER"|"$PROG") manual_args="" ;;
+			*--tor*) check_tor_parents ;;
 		esac
-		if [ -z "$manual_args" ]; then
-			logger -t aether "Manual command mode with empty custom_command; falling back to generated flags"
-		else
-			local w had_f
-			case "$-" in *f*) had_f=1 ;; *) had_f=0 ;; esac
-			set -f
-			for w in $manual_args; do
-				procd_append_param command "$w"
-			done
-			[ "$had_f" -eq 0 ] && set +f
-			case "$manual_args" in
-				*--tor*) fix_tor_state_owners ;;
-			esac
-			logger -t aether "Starting Aether with manual command arguments: $manual_args"
-			finish_service_instances
-			return 0
-		fi
+		logger -t aether "Starting Aether with manual command arguments"
+		finish_service_instances
+		return 0
 	fi
 	procd_append_param command --bind "$socks_listen"
 	if [ -n "$http_proxy" ] && [ "$supports_v16" -eq 1 ]; then
@@ -610,6 +467,12 @@ start_service() {
 	fi
 	if [ "$masque_side" -eq 1 ]; then
 		[ "$http2_mode" = "1" ] && procd_append_param command --h2
+		[ -n "$nat64" ] && procd_append_param command --nat64 "$nat64"
+		[ -n "$opener" ] && procd_append_param command --opener "$opener"
+		if [ -n "$handshake_via" ]; then
+			procd_append_param command --h3
+			procd_set_param env AETHER_USE_HANDSHAKE=1
+		fi
 		[ "$supports_v20" -eq 1 ] && [ "$quic_v2" = "0" ] &&
 			procd_append_param command --no-quic-v2
 		[ "$supports_v19" -eq 1 ] && [ -n "$ech" ] &&
@@ -686,7 +549,7 @@ start_service() {
 				return 1 ;;
 		esac
 		if [ "$tor_mode" != "off" ] && [ -n "$tor_mode" ]; then
-			fix_tor_state_owners
+		check_tor_parents
 			if [ "$tor_mode" = "tunnel" ] || [ "$tor_mode" = "reverse" ]; then
 				[ -n "$tor_bind" ] && procd_append_param command --tor-bind "$tor_bind"
 			fi
