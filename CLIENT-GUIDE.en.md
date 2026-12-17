@@ -126,6 +126,19 @@ off by default because organization filtering and logging are opt-in.
 Interactive email-code enrollment should be performed with the Aether core
 directly from an interactive terminal, not from the boot service.
 
+## Quick routes with Tor or Psiphon first
+
+In generated mode on core 2.4 or 2.5, open Basic Settings → Quick routes. Clear Handshake Via and Upstream Proxy first. Choose a route, review the form and click Save & Apply. The buttons set existing fields. They do not start a second service. Each sets HTTP/2 and disables the other carrier while retaining its saved settings.
+
+| Network order | Protocol | Reverse carrier |
+| --- | --- | --- |
+| Tor → MASQUE over HTTP/2 | MASQUE | Tor |
+| Tor → MASQUE over HTTP/2 → WARP WireGuard | modern gool | Tor |
+| Psiphon → MASQUE over HTTP/2 | MASQUE | Psiphon |
+| Psiphon → MASQUE over HTTP/2 → WARP WireGuard | modern gool | Psiphon |
+
+Both carriers supply TCP streams. WireGuard needs UDP, so the WireGuard presets use a MASQUE outer hop. Direct WireGuard and classic gool are incompatible with reverse mode. To return to a direct connection, set both modes to Off and review the protocol and HTTP/2 settings.
+
 ## Passwall2 Integration
 
 If you run Passwall 2 to transparently proxy LAN clients through Aether, the
@@ -141,13 +154,9 @@ aether-ctl passwall add-node          # create the one canonical node: aether_no
 
 Behavior:
 
-- `status` inspects every loopback SOCKS node whose section name or remarks
-  mention "aether". An exact address/port match with Aether's listener is
-  reported as configured; anything else is reported as a conflict.
-- Disabling Localhost Proxy prevents a routing loop: while it is enabled,
-  Passwall2 intercepts the Aether core's own handshake traffic and the tunnel
-  never comes up. When Passwall2's global switch is on, the change restarts it
-  automatically.
+- Save Aether first, then refresh Passwall2 status. Use the main SOCKS listener (default 127.0.0.1:1819 locally) as the final output. The Tor and Psiphon side ports bypass WARP. In manual mode the integration reads the primary bind from the command.
+- Status shows the selected global node, matching SOCKS endpoints and conflicting Aether nodes. Node creation is blocked if router-local proxying is on, a listener overlaps the global SOCKS port, or the upstream points back at that local port. Resolve the warning before selecting Aether. Disabling localhost proxy affects all router-originated traffic and restarts Passwall2 if enabled. It is never changed by a route button.
+- Select the created node in Passwall2 or a shunt rule and apply. Check the actual route from a LAN device. Custom firewall and ACL rules can still create a loop. A listening port alone does not confirm that WARP is ready.
 - `add-node` creates exactly one node named `aether_node` (Xray, socks,
   raw transport) pointing at Aether's current listen address. It never creates
   a second entry.

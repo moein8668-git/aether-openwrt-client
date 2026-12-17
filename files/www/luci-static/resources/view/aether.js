@@ -1167,6 +1167,51 @@ return view.extend({
 				return callRCInit('aether', value === '1' ? 'enable' : 'disable');
 			};
 
+			if (supportsV24) {
+				// Use the existing controls as the only source of truth. No hidden
+				// route flag can override a later change to an individual option.
+				o = s.option(form.DummyValue, '_reverse_routes', 'Quick routes',
+					'Choose the first hop and WARP exit. WireGuard needs a MASQUE HTTP/2 hop because both carriers are TCP-only. A preset switches off the other carrier. Save & Apply to activate.');
+				o.depends('command_mode', 'generated');
+				o.renderWidget = function() {
+					var result = E('div', { role: 'status' });
+					var box = E('div', { style: 'display:flex;gap:6px;flex-wrap:wrap' });
+					function control(key) {
+						var entry = m.lookupOption(key, 'main');
+						return entry && entry[0].getUIElement('main');
+					}
+					function choose(first, wireguard) {
+						var helper = control('handshake_via'), upstream = control('upstream_proxy');
+						if ((helper && helper.getValue()) || (upstream && upstream.getValue())) {
+							result.textContent = 'Clear Handshake Via and Upstream Proxy first. No settings changed.';
+							return;
+						}
+						var values = { protocol: wireguard ? 'gool' : 'masque', http2_mode: '1',
+							tor_mode: first === 'Tor' ? 'reverse' : 'off',
+							psiphon_mode: first === 'Psiphon' ? 'reverse' : 'off' };
+						if (wireguard) values.gool_mode = 'modern';
+						var keys = Object.keys(values);
+						if (!keys.every(control)) {
+							result.textContent = 'Cannot find route controls. Reload the page.';
+							return;
+						}
+						keys.forEach(function(key) { control(key).setValue(values[key]); });
+						protocolOpt.onchange(null, 'main', values.protocol);
+						m.checkDepends();
+						keys.forEach(function(key) { control(key).triggerValidation(); });
+						result.textContent = 'Preset applied to the form. Review settings below, then Save & Apply.';
+					}
+					['Tor', 'Psiphon'].forEach(function(first) {
+						[false, true].forEach(function(wireguard) {
+							box.appendChild(E('button', {
+								type: 'button', 'class': 'cbi-button cbi-button-action',
+								click: function() { choose(first, wireguard); }
+							}, first + ' → MASQUE (H2)' + (wireguard ? ' → WARP (WireGuard)' : '')));
+						});
+					});
+					return E('div', {}, [box, result]);
+				};
+			}
 			o = s.option(form.ListValue, 'protocol', 'Protocol');
 			o.value('masque', 'MASQUE (recommended)');
 			o.value('wg', 'WireGuard');
@@ -2229,12 +2274,15 @@ return view.extend({
 							return;
 						}
 
-						if (st.localhost_proxy === '1') {
+						if (st.localhost_proxy === '1' && !st.route_risk) {
 							pwSection.appendChild(E('div', { 'class': 'alert-message warning' },
 								'Passwall2 is proxying router-local traffic (localhost_proxy=1). This competes with Aether for local connections and can route Aether\'s own probes through Passwall2. Disable it unless you deliberately chain the two proxies.'));
 						}
 
+						if (st.route_risk)
+							pwSection.appendChild(E('div', { 'class': 'alert-message warning' }, st.route_risk));
 						var tbl = E('table', { 'class': 'table' });
+						pwRow(tbl, 'Global node', st.selected_node || 'None');
 						pwRow(tbl, 'Global Enabled', st.passwall2_enabled === '1' ? 'Yes' : 'No');
 						pwRow(tbl, 'Localhost Proxy', st.localhost_proxy === '1' ? 'Enabled' : 'Disabled');
 						pwRow(tbl, 'Client Proxy', st.client_proxy === '1' ? 'Enabled' : 'Disabled');
@@ -2253,7 +2301,7 @@ return view.extend({
 						}
 						pwSection.appendChild(tbl);
 
-						if (found === 0 && conflicts > 0) {
+						if (conflicts > 0) {
 							/* Never offer to create a second node — instruct instead. */
 							var firstName = String(st.conflict_names || '').trim().split(/\s+/)[0] || '';
 							pwSection.appendChild(E('div', { 'class': 'alert-message warning' }, [
@@ -2267,7 +2315,6 @@ return view.extend({
 								E('br'),
 								'2. Delete that node, apply, and reload this page \u2014 the Create button will appear.'
 							]));
-							return;
 						}
 
 						var btnRow = E('div', {
@@ -2292,7 +2339,7 @@ return view.extend({
 							}, 'Sets localhost_proxy=0 in /etc/config/passwall2 and restarts Passwall2 if it is enabled.'));
 						}
 
-						if (found === 0 && conflicts === 0) {
+						if (found === 0 && conflicts === 0 && !st.route_risk) {
 							var addBtn = E('input', {
 								'type': 'button',
 								'class': 'cbi-button cbi-button-apply',

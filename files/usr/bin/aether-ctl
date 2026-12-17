@@ -1701,32 +1701,82 @@ pw_global_get() {
 	$UCI -q get "${PW_CFG}.@global[0].$1" 2>/dev/null
 }
 
-# Sets PW_AE_HOST / PW_AE_PORT from aether.socks_listen.
+# The final exit is always --bind, including in reverse mode. The optional
+# carrier listeners would bypass the final WARP hop.
 pw_set_host_port() {
-	local listen host
-	listen="$(uci_get socks_listen)"
-	[ -n "$listen" ] || listen="0.0.0.0:1819"
+	local listen host custom
+	if [ "$(uci_get command_mode)" = manual ] && [ -n "$(uci_get custom_command)" ]; then
+		custom="$(uci_get custom_command)"
+		listen=$(manual_primary_listener "$custom")
+	else
+		listen="$(uci_get socks_listen)"
+		listen=${listen:-0.0.0.0:1819}
+	fi
+	valid_listener "$listen" || { log_err 'Invalid Aether SOCKS listener'; return 1; }
+	listen=$(local_proxy_address "$listen")
 	host="${listen%:*}"
-	case "$host" in
-		0.0.0.0|'')  host=127.0.0.1 ;;
-		':'|'::')    host='::1' ;;
-		'['*']')     host='::1' ;;
-	esac
-	PW_AE_HOST="$host"
 	PW_AE_PORT="${listen##*:}"
+	PW_AE_ADDR="$listen"
+	PW_AE_HOST="${host#\[}"
+	PW_AE_HOST="${PW_AE_HOST%\]}"
 }
+
+pw_route_risk() (
+	set -f
+	local port peer custom tor='' psi='' http th='' ph='' listener
+	port=$(pw_global_get node_socks_port)
+	port=${port:-1070}
+	custom=$(uci_get custom_command)
+	if [ "$(uci_get command_mode)" = manual ] && [ -n "$custom" ]; then
+		peer=$(manual_opt "$custom" --upstream)
+		http=$(manual_opt "$custom" --http-proxy)
+		case " $custom " in
+			*' --tor '*|*' --tor-reverse '*)
+				tor=$(manual_opt "$custom" --tor-bind)
+				tor=${tor:-127.0.0.1:1820} ;;
+		esac
+		case " $custom " in
+			*' --psiphon '*|*' --psiphon-reverse '*)
+				psi=$(manual_opt "$custom" --psiphon-bind)
+				psi=${psi:-127.0.0.1:1821} ;;
+		esac
+		th=$(manual_opt "$custom" --tor-http)
+		ph=$(manual_opt "$custom" --psiphon-http)
+	else
+		peer=$(uci_get upstream_proxy)
+		http=$(uci_get http_proxy)
+		case "$(uci_get tor_mode)" in
+			tunnel|reverse) tor=$(uci_get tor_bind); tor=${tor:-127.0.0.1:1820}; th=$(uci_get tor_http) ;;
+			only) http=''; th=$(uci_get tor_http) ;;
+		esac
+		case "$(uci_get psiphon_mode)" in
+			tunnel|reverse) psi=$(uci_get psiphon_bind); psi=${psi:-127.0.0.1:1821}; ph=$(uci_get psiphon_http) ;;
+			only) http=''; ph=$(uci_get psiphon_http) ;;
+		esac
+	fi
+	for listener in "$PW_AE_ADDR" "$tor" "$psi" "$http" "$th" "$ph"; do
+		[ -n "$listener" ] || continue
+		if [ "${listener##*:}" -eq "$port" ] 2>/dev/null; then
+			echo "Passwall2 SOCKS port $port overlaps an Aether listener. Assign a separate port."
+			return
+		fi
+	done
+	peer=${peer#*://}
+	peer=${peer##*@}
+	case "$peer" in
+		127.0.0.1:"$port"|localhost:"$port"|'[::1]':"$port")
+			echo 'Aether upstream points back to Passwall2. Remove the loop first.'
+			return ;;
+	esac
+	if [ "$(pw_global_get localhost_proxy)" = 1 ]; then
+		echo 'Disable Passwall2 localhost proxy before using Aether to avoid a routing loop.'
+	fi
+	return 0
+)
 
 pw_node_sections() {
 	$UCI -q show "$PW_CFG" 2>/dev/null |
 		sed -n "s/^$PW_CFG\.\([^.]*\)=nodes$/\1/p"
-}
-
-# Loopback socks nodes are candidates for pointing at Aether.
-pw_is_loopback_addr() {
-	case "$1" in
-		127.0.0.1|::1|localhost|0.0.0.0|'') return 0 ;;
-		*) return 1 ;;
-	esac
 }
 
 # A node belongs to this integration when its section name or remarks
@@ -1749,7 +1799,7 @@ pw_print_conflict_fix() {
 
 do_passwall_status() {
 	local sec proto addr prt remark first_sec
-	local matched_count=0 conflict_count=0
+	local matched_count=0 conflict_count=0 risk
 	matched_nodes="" conflict_nodes="" conflict_names=""
 
 	if ! pw_installed; then
@@ -1758,21 +1808,25 @@ do_passwall_status() {
 		return 1
 	fi
 
-	pw_set_host_port
 	echo "passwall2_present=1"
+	pw_set_host_port || { echo 'route_risk=Invalid Aether listener'; return 1; }
+	echo "selected_node=$(pw_global_get node)"
+	risk=$(pw_route_risk)
+	echo "route_risk=$risk"
 	echo "passwall2_enabled=$(pw_global_get enabled)"
 	echo "localhost_proxy=$(pw_global_get localhost_proxy)"
 	echo "client_proxy=$(pw_global_get client_proxy)"
-	echo "aether_socks_addr=${PW_AE_HOST}:${PW_AE_PORT}"
+	echo "aether_socks_addr=$PW_AE_ADDR"
 
 	for sec in $(pw_node_sections); do
 		proto="$($UCI -q get "$PW_CFG.$sec.protocol" 2>/dev/null)"
 		[ "$proto" = "socks" ] || continue
 		addr="$($UCI -q get "$PW_CFG.$sec.address" 2>/dev/null)"
-		pw_is_loopback_addr "$addr" || continue
 		prt="$($UCI -q get "$PW_CFG.$sec.port" 2>/dev/null)"
 		remark="$($UCI -q get "$PW_CFG.$sec.remarks" 2>/dev/null)"
-		pw_is_aether_node "$sec" "$remark" || continue
+		if ! pw_is_aether_node "$sec" "$remark"; then
+			[ "$addr" = "$PW_AE_HOST" ] && [ "$prt" = "$PW_AE_PORT" ] || continue
+		fi
 		if [ "$addr" = "$PW_AE_HOST" ] && [ "$prt" = "$PW_AE_PORT" ]; then
 			matched_count=$((matched_count + 1))
 			matched_nodes="$matched_nodes $sec(${remark:-no-remarks})"
@@ -1789,6 +1843,7 @@ do_passwall_status() {
 	echo "conflict_nodes=$conflict_nodes"
 	echo "conflict_names=$conflict_names"
 
+	[ -z "$risk" ] || log_warn "$risk"
 	log_key "Passwall2" "installed (global enabled=$(pw_global_get enabled))"
 	log_key "Localhost Proxy" "$(pw_global_get localhost_proxy)"
 	log_key "Client Proxy" "$(pw_global_get client_proxy)"
@@ -1803,7 +1858,7 @@ do_passwall_status() {
 		pw_print_conflict_fix "$first_sec"
 	else
 		log_key "Matching Nodes" "none"
-		log_warn "No Passwall2 socks node points at ${PW_AE_HOST}:${PW_AE_PORT} (fix: aether-ctl passwall add-node)"
+		[ -n "$risk" ] || log_warn "No Passwall2 socks node points at ${PW_AE_HOST}:${PW_AE_PORT} (fix: aether-ctl passwall add-node)"
 	fi
 	return 0
 }
@@ -1838,7 +1893,12 @@ do_passwall_localhost() {
 		log_err "Passwall2 config not found"
 		return 1
 	fi
-	local pw_enabled
+	local pw_enabled selected
+	selected=$(pw_global_get node)
+	if [ "$value" = 1 ] && [ "$selected" = "$PW_NODE" ]; then
+		log_err "Select a different Passwall2 node before enabling router-local proxying through Aether"
+		return 1
+	fi
 	pw_enabled="$(pw_global_get enabled)"
 	pw_apply "@global[0].localhost_proxy=$value" || return 1
 	if [ "$value" = "1" ]; then
@@ -1862,22 +1922,26 @@ do_passwall_add_node() {
 		log_err "Passwall2 config not found"
 		return 1
 	fi
-	if pw_node_sections | grep -Fxq "$sec" 2>/dev/null; then
+	if $UCI -q get "$PW_CFG.$sec" >/dev/null 2>&1; then
 		log_err "Passwall2 node '$sec' already exists; nothing to do"
 		return 1
 	fi
-	pw_set_host_port
-	# Never create a second Aether node. If any aether-marked loopback
+	pw_set_host_port || return 1
+	local risk
+	risk=$(pw_route_risk)
+	[ -z "$risk" ] || { log_err "$risk"; return 1; }
+	# Never create a second Aether node. If any aether-marked
 	# socks node exists, tell the operator how to reconcile instead of
 	# silently adding another entry.
 	for existing in $(pw_node_sections); do
 		proto="$($UCI -q get "$PW_CFG.$existing.protocol" 2>/dev/null)"
 		[ "$proto" = "socks" ] || continue
 		addr="$($UCI -q get "$PW_CFG.$existing.address" 2>/dev/null)"
-		pw_is_loopback_addr "$addr" || continue
 		prt="$($UCI -q get "$PW_CFG.$existing.port" 2>/dev/null)"
 		remark="$($UCI -q get "$PW_CFG.$existing.remarks" 2>/dev/null)"
-		pw_is_aether_node "$existing" "$remark" || continue
+		if ! pw_is_aether_node "$existing" "$remark"; then
+			[ "$addr" = "$PW_AE_HOST" ] && [ "$prt" = "$PW_AE_PORT" ] || continue
+		fi
 		if [ "$addr" = "$PW_AE_HOST" ] && [ "$prt" = "$PW_AE_PORT" ]; then
 			log_err "Passwall2 node '$existing' already points at ${PW_AE_HOST}:${PW_AE_PORT}; nothing to do"
 		else

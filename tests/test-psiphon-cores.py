@@ -47,11 +47,13 @@ def port():
         return '127.0.0.1:%d' % sock.getsockname()[1]
 
 
-def check(release, version, temp, mode, tor, transport):
+def check(release, version, temp, mode, tor, transport, route=None):
     bind, side, onion = port(), port(), port()
     env = dict(os.environ, work=temp, version=version, release=str(release),
                test_psiphon_mode=mode, test_tor_mode=tor, test_psiphon_transport=transport,
                test_socks_listen=bind, test_psiphon_bind=side, test_tor_bind=onion)
+    if route:
+        env.update(test_protocol=route, test_gool_mode='modern', test_http2_mode='1')
     if transport == 'auto':
         env.update(test_psiphon_front='cdn', test_psiphon_cdn_ips='192.0.2.1',
                    test_psiphon_cdn_sni='edge.example')
@@ -63,9 +65,15 @@ def check(release, version, temp, mode, tor, transport):
         assert Path(temp, 'env').read_text().strip() == 'AETHER_TOR_DIRECT_SECS=90'
         runtime['AETHER_TOR_DIRECT_SECS'] = '90'
     if mode == 'off':
-        assert '--tor-only' in args and not any(x.startswith('--psiphon') for x in args)
+        assert ('--tor-reverse' if tor == 'reverse' else '--tor-only') in args and not any(x.startswith('--psiphon') for x in args)
     assert ('--tor' in args) == (tor == 'tunnel'), args
     assert ('--psiphon-only' in args) == (mode == 'only'), args
+    if route:
+        assert '--' + route in args and '--h2' in args
+        assert '--wg' not in args and '--gool-classic' not in args
+        assert args[args.index('--bind')+1] == bind
+        assert ('--psiphon-reverse' in args) == (mode == 'reverse')
+        assert ('--tor-reverse' in args) == (tor == 'reverse')
     cfg = Path(temp, 'psi/aether-psiphon.json')
     if mode != 'off':
         cfg.unlink(missing_ok=True)
@@ -94,7 +102,7 @@ def check(release, version, temp, mode, tor, transport):
                     assert '1 bridge(s) given by hand' in output, output[-1200:]
                 assert marker in output and 'starting psiphon' not in output, output[-1200:]
                 assert original == cfg.read_bytes()
-                print(version, transport, 'Tor-only startup, Psiphon file unchanged')
+                print(version, tor, route or transport, 'Tor startup, Psiphon file unchanged')
                 return
             assert 'starting psiphon from' in output and 'psiphon stopped' not in output, output[-1200:]
             settings = json.loads(cfg.read_text())
@@ -108,7 +116,7 @@ def check(release, version, temp, mode, tor, transport):
             else:
                 expected = 'TLS-OSSH' if transport == 'tls' else 'SSH'
                 assert expected in settings['LimitTunnelProtocols']
-            print(version, mode, tor, transport, 'startup OK')
+            print(version, mode, tor, route or transport, 'startup OK')
         finally:
             try:
                 os.killpg(proc.pid, signal.SIGTERM)
@@ -130,3 +138,7 @@ if __name__ == '__main__':
             for case in [('only', 'off', 'tls'), ('only', 'off', 'auto'), ('reverse', 'tunnel', 'ssh'), ('off', 'only', 'auto'),
                          ('off', 'only', 'bridge')]:
                 check(release, version, temp, *case)
+
+            for route in ('masque', 'gool'):
+                check(release, version, temp, 'off', 'reverse', 'auto', route)
+                check(release, version, temp, 'reverse', 'off', 'auto', route)

@@ -13,7 +13,8 @@ L.require('view.aether');</script></body></html>`;
 (async () => {
  const browser = await chromium.launch({executablePath:process.env.CHROMIUM || '/usr/bin/chromium',args:['--no-sandbox']});
  try {
-  for (const version of ['2.4.0','2.5.0']) for (const editTor of [false,true]) {
+  for (const version of ['2.4.0','2.5.0']) for (const scenario of ['routes','normal','joint']) {
+   const routes=scenario==='routes', editTor=scenario==='joint';
    const page = await browser.newPage();
    const errors = [];
    page.on('pageerror', e => errors.push(e.stack));
@@ -51,6 +52,25 @@ L.require('view.aether');</script></body></html>`;
     await page.goto('http://luci.test/');
     page.setDefaultTimeout(4000);
     const tab = text=>page.getByText(text,{exact:true}).click();
+    if (routes) {
+     for (const carrier of ['Tor','Psiphon']) for (const wg of [false,true]) {
+      const label = carrier + ' → MASQUE (H2)' + (wg ? ' → WARP (WireGuard)' : '');
+      await tab(label);
+      const read = key => page.locator('[data-field="cbid.aether.main.'+key+'"] select').inputValue();
+      assert.strictEqual(await read('tor_mode'),carrier==='Tor'?'reverse':'off');
+      assert.strictEqual(await read('psiphon_mode'),carrier==='Tor'?'off':'reverse');
+      assert.strictEqual(await read('protocol'),wg?'gool':'masque');
+      if (wg) assert.strictEqual(await read('gool_mode'),'modern');
+      assert(await page.locator('[data-field="cbid.aether.main.http2_mode"] input[type=checkbox]').isChecked());
+     }
+     await page.getByRole('button',{name:'Save',exact:true}).click();
+     await page.waitForFunction(() => !document.querySelector('.spinning'), null, {timeout:2000});
+     assert(writes.some(w=>w.tor_mode==='off' && w.psiphon_mode==='reverse' && w.protocol==='gool' && w.http2_mode==='1'));
+     assert.deepStrictEqual(errors,[]);
+     console.log(version, 'four presets and save passed');
+     await page.close();
+     continue;
+    }
     for (const label of ['Tor Dashboard','Tor Connection','Tor Smart Connect','Tor Advanced','Tor Diagnostics'])
      await tab(label);
     const torLog = page.locator('[data-field="cbid.aether.main._tor_events"] pre');

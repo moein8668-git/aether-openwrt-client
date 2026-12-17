@@ -67,3 +67,13 @@ CHROMIUM=/usr/bin/chromium node tests/test-psiphon-luci.js /path/to/luci/modules
 The optional maintenance archives must be named after their versions. The test uses temporary paths and never changes installed transports. The browser test requires Playwright, Chromium and LuCI (tested with openwrt-25.12). All router RPC responses are simulated.
 
 The same commands cover Tor and coexistence with Psiphon. The release test also starts Tor with a documentation-only bridge address and checks deduplication and the unchanged Psiphon profile. The browser suite exercises six Tor tabs, diagnostics and both joint and Psiphon-only saves. The archive test checks Lyrebird replacement without modifying the Psiphon executable. Direct IP comparisons are excluded from automatic network checks.
+
+### Passwall2 routes
+
+With OpenWrt UCI on PATH, the static suite exercises all four presets against temporary packages. The optional command below uses the Passwall2 source defaults and starts Xray locally with the SOCKS endpoint read from each generated node. A fixture answers for Aether and then disconnects. No system configuration is edited.
+
+```sh
+XRAY=/path/to/xray sh tests/test-passwall-routes.sh /path/to/luci-app-passwall2/root/usr/share/passwall2/0_default_config
+```
+
+The separate real-core suite covers startup of all four presets on each version. These tests do not apply OpenWrt firewall rules or prove remote connectivity.
