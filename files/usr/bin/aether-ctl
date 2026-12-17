@@ -1909,6 +1909,109 @@ do_passwall() {
 	esac
 }
 
+# Use the exact companion built for the installed core. A generic upstream
+# Psiphon executable may lack Cluvex's CDN extensions. Never run it to identify it.
+psi_bundle() {
+	local key
+	psi_version=$(core_version)
+	case "$(uname -m)" in
+		x86_64|amd64) psi_arch=x86_64 ;;
+		aarch64|arm64) psi_arch=aarch64 ;;
+		armv7*) psi_arch=armv7 ;;
+		*) echo 'Unsupported platform'; return 1 ;;
+	esac
+	key="$psi_version/$psi_arch"
+	case "$key" in
+		2.4.0/x86_64)
+			psi_archive=44763e765050806b91d10ee2e1a662eac61fd8251f133c3ac241ca3bd80fac4d
+			psi_hash=0ffe5cf61bb12bf14310c1dd24ba6af0b15475baf52291121af793508129484f ;;
+		2.4.0/armv7)
+			psi_archive=a89bfaf5a25b6705243460c0b491ecdf216bf6f024a2ec39f9189cd4ee5eaf5b
+			psi_hash=719bf754d197ecb2b320e6251ace79109dc1972c6675206950bf8cb5a55f03ca ;;
+		2.4.0/aarch64)
+			psi_archive=728d1433f08fb3155ebc042299a17fc0ee1afb8ec59f87616991da0f5a24afac
+			psi_hash=7cab04ebf82ceed76ae53b99c306db26233b80825b930e2e7288f07a4087387a ;;
+		2.5.0/x86_64)
+			psi_archive=83e4461c42ce063cfa89e0c3ba4bebfbd9509fae539ca9b234c32bc3a574d465
+			psi_hash=e560a3f76b6cc81436a7cb71532e7a2615579babe725b7ca878242f455d1d990 ;;
+		2.5.0/armv7)
+			psi_archive=30872c1f7a0f238145da6a3f6830df23c0c658f081ef594ee3d15c4ce5afc8ae
+			psi_hash=9b3123310c7af3248ca26f35e1691456d3762b868664b0751a30f004f808f81a ;;
+		2.5.0/aarch64)
+			psi_archive=9641ad3fb918a67c0417ea4d64e352d348372f11027e84ebb4e17dc8e02c92f8
+			psi_hash=676aa01236693250ef92918cf99922241f71245e7b94743a303f581cc138c9c6 ;;
+		*) echo 'No verified companion for this release'; return 1 ;;
+	esac
+}
+
+psi_stopped() {
+	command -v pidof >/dev/null || return 1
+	if pidof aether psiphon-tunnel-core >/dev/null 2>&1 || /etc/init.d/aether running >/dev/null 2>&1; then
+		echo 'Stop Aether and Psiphon before maintenance. No running service was changed.'
+		return 1
+	fi
+	[ "$(uci_get command_mode)" != manual ] && [ -z "$(uci_get psiphon_bin)" ] ||
+		{ echo 'Maintenance requires generated commands and the bundled binary.'; return 1; }
+}
+
+psi_clear_cache() (
+	psi_stopped || exit 1
+	root=/etc/aether/aether.toml-psiphon
+	data="$root/ca.psiphon.PsiphonTunnel.tunnel-core"
+	path=$(uci_get config_path)
+	[ "${path:-/etc/aether/aether.toml}" = /etc/aether/aether.toml ] &&
+		[ -z "$(uci_get psiphon_dir)" ] && [ -z "$(uci_get psiphon_config)" ] &&
+		[ ! -L /etc/aether ] && [ ! -L "$root" ] && [ ! -L "$data" ] && [ ! -L "$data/datastore" ] ||
+		{ echo 'Only the default local Psiphon cache can be cleared.'; exit 1; }
+	rm -f "$data/remote_server_list" "$data/remote_server_list.part" "$data/remote_server_list.part.etag" \
+		"$data/datastore/psiphon.boltdb" || exit 1
+	echo 'Psiphon server cache cleared. Handshake, Tor and WARP files retained.'
+)
+
+psi_companion() (
+	set -e
+	umask 077
+	bin=/usr/bin/pt/psiphon-tunnel-core
+	stamp=/usr/share/aether/psiphon-tunnel-core.sha256
+	psi_bundle
+	[ -z "$(uci_get psiphon_bin)" ] || { echo 'Custom Psiphon binary selected. No changes.'; exit 1; }
+	echo "Aether $psi_version / $psi_arch / expected Psiphon SHA256 $psi_hash"
+	if [ -f "$bin" ] && [ ! -L "$bin" ] && [ -x "$bin" ] &&
+		[ "$(sha256sum "$bin" | cut -d' ' -f1)" = "$psi_hash" ]; then
+		echo 'Installed companion matches the release.'
+		exit 0
+	fi
+	echo 'Companion missing or different.'
+	[ "$1" = repair ] || exit 0
+	psi_stopped
+	[ ! -L "$bin" ] && [ ! -L /usr/bin/pt ] && [ ! -d "$bin" ] || exit 1
+	if [ -e "$bin" ]; then
+		[ -f "$stamp" ] && [ "$(cat "$stamp")" = "$(sha256sum "$bin")" ] ||
+			{ echo 'Refusing to overwrite an unmanaged binary.'; exit 1; }
+	fi
+	work=$(mktemp -d /tmp/psi-update.XXXXXX)
+	stage=''
+	marker=''
+	trap 'rm -rf "$work"; [ -z "$stage" ] || rm -f "$stage"; [ -z "$marker" ] || rm -f "$marker"' EXIT
+	trap 'exit 1' INT TERM HUP
+	url="https://github.com/CluvexStudio/Aether/releases/download/v$psi_version/aether-linux-$psi_arch-musl.tar.gz"
+	curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 60 -o "$work/bundle" "$url"
+	[ "$(sha256sum "$work/bundle" | cut -d' ' -f1)" = "$psi_archive" ] || { echo 'Archive checksum mismatch'; exit 1; }
+	mkdir -p /usr/bin/pt
+	stage=$(mktemp /usr/bin/pt/.psi.XXXXXX)
+	tar -xzOf "$work/bundle" pt/psiphon-tunnel-core >"$stage"
+	[ "$(sha256sum "$stage" | cut -d' ' -f1)" = "$psi_hash" ] || { echo 'Binary checksum mismatch'; exit 1; }
+	chmod 755 "$stage"
+	marker=$(mktemp /usr/share/aether/.psi.XXXXXX)
+	printf '%s  %s\n' "$psi_hash" "$bin" >"$marker"
+	psi_stopped
+	[ "$(core_version)" = "$psi_version" ] || exit 1
+	mv -f "$stage" "$bin"
+	mv -f "$marker" "$stamp"
+	echo 'Matching Psiphon companion installed. No services restarted.'
+)
+
+
 case "${1:-}" in
 	start)    do_start ;;
 	stop)     do_stop ;;
@@ -1921,6 +2024,10 @@ case "${1:-}" in
 	test)     do_test "$2" ;;
 	check-ip|ip) do_check_ip ;;
 	check-tor|tor-ip) do_check_tor ;;
+	psi-check) psi_companion check ;;
+	psi-repair) psi_companion repair ;;
+	psi-cache) psi_clear_cache ;;
+	psi-edge) psi_edge_check "$2" "$3" ;;
 	check-psiphon|psiphon-ip) do_check_psiphon ;;
 	log)      do_log "$2" ;;
 	passwall) shift; do_passwall "$@" ;;

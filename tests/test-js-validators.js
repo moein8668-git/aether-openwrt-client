@@ -145,3 +145,21 @@ for (const tor of modes) {
 	}
 }
 console.log('js validator tests: ' + pass + ' passed, ' + fail + ' failed');
+
+const psiFns = src.slice(src.indexOf('function psiSnapshot'), src.indexOf('function psiAction'));
+const psi = new Function('currentCoreLogs', psiFns + 'return { psiSnapshot, psiTransportError };')(currentCoreLogs);
+const activity = [
+	'aether[30]: psiphon can leave from: DE CA',
+	'aether[31]: psiphon can leave from: US',
+	'aether[30]: Tor started',
+	'aether[30]: [2026-01-02T12:00:00.000Z INFO aether] psiphon is ready; test'
+].join('\n');
+const snap = psi.psiSnapshot(activity, 30, Date.parse('2026-01-02T12:05:00Z'));
+assert.deepStrictEqual(snap.regions, ['DE', 'CA']);
+assert(!snap.logs.includes('Tor') && !snap.logs.includes('US'));
+assert(snap.state.includes('5 min'));
+assert.strictEqual(psi.psiSnapshot(activity, null, Date.now()).logs, '');
+assert.strictEqual(psi.psiTransportError('quic', 'only', 'auto', ''), true);
+assert.notStrictEqual(psi.psiTransportError('quic', 'tunnel', 'auto', ''), true);
+assert.notStrictEqual(psi.psiTransportError('tls', 'only', 'cdn', ''), true);
+console.log('Psiphon activity and transport tests passed');

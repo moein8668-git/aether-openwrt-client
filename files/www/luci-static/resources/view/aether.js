@@ -367,6 +367,60 @@ function extractLastFromLogs(logs, pattern) {
 	return last;
 }
 
+function psiSnapshot(logs, pid, now) {
+	var lines = currentCoreLogs(logs || '', pid).split('\n').filter(function(line) {
+		return /psiphon/i.test(line);
+	});
+	var regions = [], since = 0, state = pid ? 'Waiting for Psiphon activity' : 'Aether stopped';
+	lines.forEach(function(line) {
+		var match = line.match(/psiphon can leave from: ([A-Z ]+)/i);
+		if (match)
+			regions = match[1].toUpperCase().split(/ +/).filter(function(cc) { return /^[A-Z]{2}$/.test(cc); });
+		if (/starting psiphon from|psiphon lost its tunnel|psiphon stopped/i.test(line)) {
+			state = /stopped/i.test(line) ? 'Stopped' : 'Connecting';
+			since = 0;
+		}
+		if (/psiphon is ready/i.test(line)) {
+			state = 'Ready';
+			var stamp = line.match(/\[(\d{4}-\d\d-\d\dT[\d:.]+Z)/);
+			since = stamp ? Date.parse(stamp[1]) : 0;
+		}
+	});
+	if (since && now >= since)
+		state += ' · ' + Math.floor((now - since) / 60000) + ' min since ready';
+	return { state: state, regions: regions, logs: lines.slice(-35).join('\n') };
+}
+
+function psiTransportError(value, mode, front, upstream) {
+	if (!value || value === 'auto') return true;
+	if (front === 'cdn') return 'Select Auto transport when using CDN fronting.';
+	if (value === 'quic' && (mode === 'tunnel' || upstream))
+		return 'QUIC needs a direct Psiphon connection without an upstream proxy.';
+	return true;
+}
+
+function psiAction(label, output, run, question) {
+	var button = E('button', { type: 'button', 'class': 'cbi-button cbi-button-action' }, label);
+	button.onclick = function() {
+		if (button.disabled || (question && !window.confirm(question))) return;
+		button.disabled = true;
+		output.textContent = 'Working…';
+		Promise.resolve().then(run).then(function(text) {
+			output.textContent = text;
+		}).catch(function(err) {
+			output.textContent = err.message || String(err);
+		}).then(function() { button.disabled = false; });
+	};
+	return button;
+}
+
+function psiCtl(args) {
+	return callFileExec('/usr/bin/aether-ctl', args).then(function(r) {
+		var text = [r.stdout, r.stderr].filter(Boolean).join('\n').replace(/\x1b\[[0-9;]*m/g, '').trim();
+		return text || (r.code ? 'Command failed' : 'Done');
+	});
+}
+
 function getServiceStatus() {
 	return Promise.all([
 		callServiceList('aether').then(function(res) {
@@ -1098,7 +1152,7 @@ return view.extend({
 			function validateCarrier(section, value) {
 				var map = this.map;
 				function field(name, fallback) {
-					var opt = map.lookupOption(name, section)[0];
+					var opt = (map.lookupOption(name, section) || [])[0];
 					return opt && opt.formvalue(section) || fallback;
 				}
 				if (field('command_mode', 'generated') === 'manual')
@@ -1695,6 +1749,7 @@ return view.extend({
 
 				o = s.option(form.Value, 'tor_dir', 'Tor State Directory');
 				o.rmempty = true;
+				o.retain = true;
 				o.depends('tor_mode', /^(tunnel|reverse|only)$/);
 
 				o = s.option(form.ListValue, 'tor_bridges', 'Tor Bridge Policy');
@@ -1702,6 +1757,7 @@ return view.extend({
 				o.value('on', 'Use bridges immediately');
 				o.value('off', 'Never use bridges');
 				o.default = 'auto';
+				o.retain = true;
 				o.depends('tor_mode', /^(tunnel|reverse|only)$/);
 
 				if (supportsV21) {
@@ -1711,30 +1767,78 @@ return view.extend({
 					o.value('only', 'Onionoo relays only');
 					o.value('off', 'Do not use onionoo relays');
 					o.default = 'auto';
+					o.retain = true;
 					o.depends('tor_mode', /^(tunnel|reverse|only)$/);
 
 					o = s.option(form.ListValue, 'tor_relay_ports', 'Relay Ports');
 					o.value('web', '80 and 443 only (default)');
 					o.value('any', 'Any port except Tor defaults');
 					o.default = 'web';
+					o.retain = true;
 					o.depends('tor_mode', /^(tunnel|reverse|only)$/);
 
 					o = s.option(form.Value, 'tor_bridge_file', 'Bridge File',
 						'Absolute path to torrc-style bridge lines. Leave empty to skip.');
 					o.rmempty = true;
+					o.retain = true;
 					o.depends('tor_mode', /^(tunnel|reverse|only)$/);
 
 					o = s.option(form.Value, 'tor_http', 'Tor HTTP CONNECT',
 						'Optional ip:port for an HTTP CONNECT listener on the Tor exit. Leave empty to disable.');
 					o.datatype = 'ipaddrport(1)';
 					o.rmempty = true;
+					o.retain = true;
 					o.depends('tor_mode', /^(tunnel|reverse|only)$/);
 				}
 			}
 
 			if (supportsV21) {
 				s = m.section(form.NamedSection, 'main', 'aether', 'Psiphon (Core v2.1)');
-				o = s.option(form.ListValue, 'psiphon_mode', 'Psiphon Mode',
+				s.tab('dashboard', 'Dashboard');
+				s.tab('connection', 'Connection');
+				s.tab('cdn', 'CDN');
+				s.tab('advanced', 'Advanced');
+				s.tab('diagnostics', 'Diagnostics');
+
+				var psiInfo = E('div'), psiLogs = E('pre', { style: 'white-space:pre-wrap;overflow-wrap:anywhere;max-height:24em;overflow:auto' });
+				var psiExit = E('pre'), psiLastPid, psiPending = false, lastReady = '';
+				var initial = psiSnapshot(st.logs, st.pid, Date.now());
+				function renderPsi(pid, logs) {
+					var info = psiSnapshot(logs, pid, Date.now());
+					if (pid !== psiLastPid || (lastReady && info.state.indexOf('Ready') !== 0)) psiExit.textContent = '';
+					lastReady = info.state.indexOf('Ready') === 0;
+					psiLastPid = pid;
+					psiInfo.textContent = (pid && st.psiphonMode === 'off' && !(st.command || []).some(function(a) { return /^--psiphon(-only|-reverse)?$/.test(a); }) ? 'Disabled' : info.state) + ' · Available regions: ' + (info.regions.join(', ') || 'not reported');
+					psiLogs.textContent = info.logs || 'No Psiphon messages for this process.';
+				}
+				function refreshPsi() {
+					if (psiPending || document.hidden || (!psiInfo.offsetWidth && !psiLogs.offsetWidth)) return;
+					psiPending = true;
+					Promise.all([callServiceList('aether'), callFileExec('logread', ['-e', 'aether', '-l', '250'])]).then(function(res) {
+						var instances = (res[0].aether || {}).instances || {};
+						var inst = instances.core || instances.instance1 || {};
+						renderPsi(inst.running && inst.pid, res[1].stdout || '');
+					}).catch(function() { psiExit.textContent = ''; psiInfo.textContent = 'Status unavailable'; }).then(function() { psiPending = false; });
+				}
+				renderPsi(st.pid, st.logs);
+				var psiTimer = setInterval(function() {
+					if (!el.isConnected) { clearInterval(psiTimer); return; }
+					refreshPsi();
+				}, 5000);
+				window.addEventListener('beforeunload', function() { clearInterval(psiTimer); });
+				o = s.taboption('dashboard', form.DummyValue, '_psi_status', 'Live status');
+				o.renderWidget = function() {
+					return E('div', {}, [psiInfo, psiAction('Check exit IP, country and latency', psiExit, function() {
+						var pid = psiLastPid;
+						return psiCtl(['check-psiphon']).then(function(text) {
+							return pid === psiLastPid ? text : 'Process changed. Check again.';
+						});
+					}), psiExit]);
+				};
+				o = s.taboption('diagnostics', form.DummyValue, '_psi_logs', 'Current process');
+				o.renderWidget = function() { return psiLogs; };
+
+				o = s.taboption('connection', form.ListValue, 'psiphon_mode', 'Psiphon Mode',
 					'Needs the psiphon-tunnel-core binary in /usr/bin/pt (installed from the core archive). Reverse forces MASQUE HTTP/2.');
 				o.validate = validateCarrier;
 				o.value('off', 'Off');
@@ -1743,42 +1847,121 @@ return view.extend({
 				o.value('only', 'Psiphon only (no WARP tunnel)');
 				o.default = 'off';
 
-				o = s.option(form.Value, 'psiphon_bind', 'Psiphon SOCKS5 Listen Address');
+				o = s.taboption('connection', form.Value, 'psiphon_bind', 'Psiphon SOCKS5 Listen Address');
 				o.default = '127.0.0.1:1821';
 				o.datatype = 'ipaddrport(1)';
 				o.depends('psiphon_mode', 'tunnel');
 				o.depends('psiphon_mode', 'reverse');
 
-				o = s.option(form.Value, 'psiphon_http', 'Psiphon HTTP CONNECT',
+				o = s.taboption('connection', form.Value, 'psiphon_http', 'Psiphon HTTP CONNECT',
 					'Optional ip:port for an HTTP CONNECT listener on the Psiphon exit.');
 				o.datatype = 'ipaddrport(1)';
 				o.rmempty = true;
+				o.retain = true;
 				o.depends('psiphon_mode', /^(tunnel|reverse|only)$/);
 
-				o = s.option(form.ListValue, 'psiphon_front', 'Psiphon Fronting');
+				o = s.taboption('cdn', form.ListValue, 'psiphon_front', 'Psiphon Fronting');
 				o.value('auto', 'Auto (let Psiphon pick)');
 				o.value('cdn', 'CDN meek fronting only');
 				o.value('direct', 'Direct, no fronting');
 				o.default = 'auto';
+				o.retain = true;
 				o.depends('psiphon_mode', /^(tunnel|reverse|only)$/);
 
-				o = s.option(form.Value, 'psiphon_region', 'Psiphon Exit Country',
+				o = s.taboption('connection', form.Value, 'psiphon_region', 'Psiphon Exit Country',
 					'Two-letter code such as DE. Leave empty for any exit.');
+				o.value('', 'Automatic');
+				Array.from(new Set(initial.regions.concat(['DE', 'NL', 'GB', 'US', 'CA', 'FR', 'JP', 'SG']))).forEach(function(cc) {
+					o.value(cc, cc + (initial.regions.indexOf(cc) >= 0 ? ' · available' : ''));
+				});
+				o.validate = function(id, value) { return !value || /^[A-Za-z]{2}$/.test(value) || 'Use a two-letter country code.'; };
 				o.rmempty = true;
+				o.retain = true;
 				o.depends('psiphon_mode', /^(tunnel|reverse|only)$/);
 
-				if (supportsV24)
-					advancedValues(s, [
-						['psiphon_config', 'Psiphon JSON config path'],
-						['psiphon_bin', 'Psiphon executable', 'Trusted absolute path only. Runs with service privileges.'],
-						['psiphon_server_entries', 'Psiphon server entries file'],
-						['psiphon_cdn_ips', 'CDN edge IPs'],
-						['psiphon_cdn_sni', 'CDN server names'],
-						['psiphon_cdn_sets', 'Built-in CDN sets', 'Comma-separated names. Empty uses the core defaults.']
-					], 'psiphon_mode');
+				if (supportsV24) {
+					function psiField(tab, type, key, label, hint) {
+						var opt = s.taboption(tab, type, key, label, hint || '');
+						opt.retain = true;
+						opt.depends('psiphon_mode', /^(tunnel|reverse|only)$/);
+						return opt;
+					}
+					o = psiField('connection', form.ListValue, 'psiphon_transport', 'Transport', 'Manual protocol selection disables dynamic tactics.');
+					o.value('auto', 'Automatic');
+					o.value('tls', 'TLS / HTTPS');
+					o.value('quic', 'QUIC');
+					o.value('ssh', 'SSH / OSSH');
+					o.default = 'auto';
+					o.validate = function(id, value) {
+						function field(key) { var opt = m.lookupOption(key, id); return opt && opt[0].formvalue(id); }
+						return psiTransportError(value, field('psiphon_mode'), field('psiphon_front'), field('upstream_proxy'));
+					};
+					o = psiField('advanced', form.Flag, 'psiphon_fast', 'Fast connect', 'Use 16 workers instead of 10. Increases CPU and memory use.');
+					o.default = '0';
+					o = psiField('advanced', form.Value, 'psiphon_dns', 'Preferred bootstrap DNS',
+						'Optional comma-separated IPv4 addresses for Psiphon connection setup. Does not change router or client DNS. Managed overrides disable tactics.');
+					o.value('', 'Automatic');
+					o.value('1.1.1.1,1.0.0.1', 'Cloudflare');
+					o.value('8.8.8.8,8.8.4.4', 'Google');
+					o.value('9.9.9.9,149.112.112.112', 'Quad9');
+					o.validate = function(id, value) {
+						return !value || (value.split(',').length <= 6 && value.split(',').every(function(ip) {
+							return !!validation.parseIPv4(ip);
+						})) || 'Enter up to six IPv4 addresses separated by commas.';
+					};
+					o = psiField('advanced', form.Value, 'psiphon_config', 'Custom JSON file',
+						'Incompatible with managed transport, Fast connect and preferred DNS. These overrides also conflict with a regional Handshake Via.');
+					o.validate = function(id, value) {
+						function field(key) { var opt = m.lookupOption(key, id); return opt && opt[0].formvalue(id) || ''; }
+						var managed = /^(tls|ssh|quic)$/.test(field('psiphon_transport')) || field('psiphon_fast') === '1' || field('psiphon_dns');
+						if (managed && (value || (supportsV25 && /^[A-Za-z]{2}$/.test(field('handshake_via')))))
+							return 'Clear custom JSON and regional Handshake Via before using managed overrides.';
+						return true;
+					};
+					psiField('advanced', form.Value, 'psiphon_bin', 'Psiphon executable', 'Trusted absolute path only. Runs with service privileges.');
+					psiField('advanced', form.Value, 'psiphon_server_entries', 'Server entries file');
+					var edges = psiField('cdn', form.Value, 'psiphon_cdn_ips', 'CDN edge IPs');
+					var names = psiField('cdn', form.Value, 'psiphon_cdn_sni', 'CDN server names');
+					psiField('cdn', form.Value, 'psiphon_cdn_sets', 'Built-in CDN sets', 'Comma-separated names. Empty uses core defaults.');
+					o = psiField('cdn', form.Flag, 'psiphon_precheck', 'Pre-check before CDN startup',
+						'Direct TLS checks use the first SNI and up to four configured IPv4 edges. Adds up to three seconds. Failed edges are retained.');
+					o.default = '0';
+					o = psiField('cdn', form.DummyValue, '_psi_edges', 'Check configured edges', 'Tests TLS only, outside the proxy. No IPs are removed.');
+					o.renderWidget = function() {
+						var result = E('pre');
+						return E('div', {}, [psiAction('Test edge IPs', result, function() {
+							var host = (names.formvalue('main') || '').trim().split(/[\s,;]+/)[0];
+							var list = (edges.formvalue('main') || '').trim().split(/[\s,;]+/);
+							if (!host || !list[0] || list.length > 16) return 'Enter SNI and 1–16 public IPv4 addresses.';
+							return list.reduce(function(chain, ip) {
+								return chain.then(function(rows) {
+									return psiCtl(['psi-edge', host, ip]).then(function(row) {
+										rows.push(row);
+										result.textContent = rows.join('\n');
+										return rows;
+									});
+								});
+							}, Promise.resolve([])).then(function(rows) { return rows.join('\n'); });
+						}), result]);
+					};
+					o = s.taboption('diagnostics', form.DummyValue, '_psi_maintenance', 'Bundled Psiphon',
+						'Updates match the installed Aether release. Stop Aether before maintenance. Custom binaries are excluded.');
+					o.renderWidget = function() {
+						var result = E('pre', { style: 'white-space:pre-wrap;overflow-wrap:anywhere' });
+						return E('div', {}, [
+							psiAction('Verify version', result, function() { return psiCtl(['psi-check']); }),
+							psiAction('Install matching version', result, function() { return psiCtl(['psi-repair']); },
+								'Download the official archive and replace only the managed Psiphon executable?'),
+							psiAction('Clear server cache', result, function() { return psiCtl(['psi-cache']); },
+								'Delete the default Psiphon server database and cached downloads? The next connection may take longer.'),
+							result
+						]);
+					};
+				}
 
-				o = s.option(form.Value, 'psiphon_dir', 'Psiphon State Directory');
+				o = s.taboption('advanced', form.Value, 'psiphon_dir', 'Psiphon State Directory');
 				o.rmempty = true;
+				o.retain = true;
 				o.depends('psiphon_mode', /^(tunnel|reverse|only)$/);
 			}
 			if (supportsV24) {

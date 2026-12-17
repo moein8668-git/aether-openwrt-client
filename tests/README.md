@@ -53,3 +53,15 @@ Fresh registration creates new accounts. An optional second argument supplies a 
 The service harness requires an inactive service and no pending Aether UCI edits. It temporarily replaces the Aether configuration with repository defaults and uses a private identity path. The exit trap restores the original file. A power loss or SIGKILL can bypass this trap. Keep a separate backup. The recovery case pauses only its verified core PID and requires watchdog intervention, a different PID and another successful WARP trace.
 
 In LuCI, verify the reported versions, state, protocol controls, watchdog and Passwall section. Do not save settings during a service test.
+
+### Psiphon integration checks
+
+Pass extracted official x86_64 release directories in 2.4.0, 2.5.0 order. The Python test reuses a temporary state directory across a 2.5 → 2.4 → 2.5 switch. It exercises real Aether and companion startup with a refusing local upstream. Only run where loopback port 1 is unused. Successful startup does not establish internet reachability, Tor bootstrap completion or a working WARP tunnel.
+
+```sh
+python3 tests/test-psiphon-cores.py /tmp/2.4.0 /tmp/2.5.0
+sh tests/test-psiphon.sh /tmp/2.5.0.tar.gz /tmp/2.4.0.tar.gz
+CHROMIUM=/usr/bin/chromium node tests/test-psiphon-luci.js /path/to/luci/modules/luci-base/htdocs/luci-static/resources
+```
+
+The optional maintenance archives must be named after their versions. The test uses temporary paths and never changes installed transports. The browser test requires Playwright, Chromium and LuCI (tested with openwrt-25.12). All router RPC responses are simulated.

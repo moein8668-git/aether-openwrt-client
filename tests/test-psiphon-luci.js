@@ -1,0 +1,80 @@
+// node tests/test-psiphon-luci.js /path/to/luci/modules/luci-base/htdocs/luci-static/resources
+// Run the actual LuCI form in Chromium. All RPC and filesystem responses are fixtures.
+const { chromium } = require('playwright');
+const fs = require('fs');
+const path = require('path');
+const assert = require('assert');
+const root = path.resolve(process.argv[2]);
+const view = path.join(__dirname, '../files/www/luci-static/resources/view/aether.js');
+const pageHTML = `<html><body><div id="maincontent"><div id="view"></div></div>
+<script src="/res/cbi.js"></script><script src="/res/luci.js"></script>
+<script>window.L=new LuCI({scriptname:'/cgi-bin/luci',resource:'/res',ubuspath:'/ubus',sessionid:'test',requestpath:['admin','services','aether'],pollinterval:5,documentroot:'/www',media:'/media',token:'test'});
+L.require('view.aether');</script></body></html>`;
+(async () => {
+ const browser = await chromium.launch({executablePath:process.env.CHROMIUM || '/usr/bin/chromium',args:['--no-sandbox']});
+ try {
+  for (const version of ['2.4.0','2.5.0']) {
+   const page = await browser.newPage();
+   const errors = [];
+   page.on('pageerror', e => errors.push(e.stack));
+   page.on('console', m => { if (m.type()==='error') errors.push(m.text()); });
+   const config = {'.name':'main','.type':'aether','.index':0,psiphon_mode:'tunnel',tor_mode:'tunnel',tor_dir:'/private/tor',tor_bind:'127.0.0.1:1911',protocol:'masque',command_mode:'generated',psiphon_cdn_ips:'1.1.1.1',psiphon_cdn_sni:'edge.example'};
+   const calls = [], writes = [], removals = [];
+   function reply(q) {
+    const [,object,method,args] = q.params || [];
+    let data = {};
+    if (object==='session') data={access:true};
+    if (object==='uci' && method==='get') data={values:args.config==='aether'?{main:config}:{}};
+    if (object==='uci' && method==='delete') removals.push(...(args.options||[]));
+    if (object==='uci' && method==='set') writes.push(args.values);
+    if (object==='service') data={aether:{instances:{core:{running:true,pid:77,command:['aether','--psiphon','--tor']}}}};
+    if (object==='file' && method==='exec') {
+     const cmd = (args.params||[])[0];
+     calls.push(cmd);
+     data={code:0,stdout:cmd==='--version'?'aether '+version:cmd==='check-psiphon'?'Psiphon: IP: 192.0.2.2 (DE) 123ms':cmd==='psi-edge'?'TLS OK':'aether[77]: psiphon can leave from: DE NL\naether[77]: psiphon is ready; test\naether[77]: Tor private test'};
+    }
+    return {jsonrpc:'2.0',id:q.id,result:[0,data]};
+   }
+   await page.route('**/*', async route=>{
+    const req=route.request(), file=new URL(req.url()).pathname;
+    if(req.method()==='POST'){
+     const q=req.postDataJSON();
+     return route.fulfill({json:Array.isArray(q)?q.map(reply):reply(q)});
+    }
+    if(file==='/')return route.fulfill({contentType:'text/html',body:pageHTML});
+    const src=file==='/res/view/aether.js'?view:path.join(root,path.basename(file));
+    if(fs.existsSync(src)&&src.endsWith('.js'))return route.fulfill({contentType:'application/javascript',path:src});
+    return route.fulfill({status:404,body:''});
+   });
+   try {
+    await page.goto('http://luci.test/');
+    page.setDefaultTimeout(4000);
+    const tab = text=>page.getByText(text,{exact:true}).click();
+    await tab('Dashboard');
+    await tab('Check exit IP, country and latency');
+    await page.getByText(/192\.0\.2\.2/).first().waitFor();
+    await tab('Connection');
+    await tab('CDN');
+    await tab('Test edge IPs');
+    await page.getByText('TLS OK',{exact:true}).waitFor();
+    await page.getByRole('link',{name:'Advanced',exact:true}).click();
+    await page.locator('[data-field="cbid.aether.main.psiphon_fast"] input[type=checkbox]').check();
+    await tab('Diagnostics');
+    const logs=await page.locator('[data-field="cbid.aether.main._psi_logs"] pre').innerText();
+    assert(logs.includes('DE NL')&&!logs.includes('Tor private'));
+    assert(!calls.includes('psi-repair')&&!calls.includes('psi-cache'));
+    await page.getByRole('button',{name:'Save',exact:true}).click();
+    await page.waitForFunction(() => !document.querySelector('.spinning'), null, {timeout:2000}).catch(()=>{});
+    assert(writes.some(w=>w.psiphon_fast==='1'));
+    assert(!removals.some(key=>key.startsWith('tor_')));
+    assert(writes.every(w=>!w.tor_dir&&!w.tor_mode&&!w.tor_bind));
+    assert.strictEqual(await page.locator('.cbi-input-invalid').count(),0);
+    assert.deepStrictEqual(errors,[]);
+    console.log(version, 'LuCI dashboard, tabs, exit and edge checks passed');
+   } catch(e) {
+    console.error(errors.slice(0,3), (await page.locator('body').innerText()).slice(0,350)); throw e;
+   }
+   await page.close();
+  }
+ } finally { await browser.close(); }
+})().catch(e=>{ console.error(e); process.exitCode=1; });

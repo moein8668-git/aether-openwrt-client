@@ -167,3 +167,46 @@ for version in 2.5.0 2.4.0; do
 	test_protocol=masque
 done
 echo 'v2.5 and v2.4 service checks passed'
+
+PSI_RUNTIME=$(mktemp -d)
+trap 'rm -rf "$PSI_RUNTIME"' EXIT
+test_tor_mode=tunnel
+test_psiphon_mode=tunnel
+test_psiphon_cdn_sets=''
+test_insecure=0
+test_psiphon_fast=1
+test_psiphon_dns=9.9.9.9,1.1.1.1
+for version in 2.4.0 2.5.0; do
+	test_psiphon_transport=quic
+	reject 'QUIC through WARP'
+	test_psiphon_transport=ssh
+	test_psiphon_front=cdn
+	reject 'conflicting CDN protocol override'
+	test_psiphon_front=auto
+	test_psiphon_config=/tmp/custom.json
+	reject 'silently overriding custom config'
+	test_psiphon_config=''
+	run
+	has '--tor '
+	has '--psiphon '
+	has "--psiphon-config $PSI_RUNTIME/profile.json"
+	grep -q '"ConnectionWorkerPoolSize":16' "$PSI_RUNTIME/profile.json" || fail workers
+	test_psiphon_dns='1.2.3.4","x":true'
+	reject 'invalid DNS'
+	test_psiphon_mode=off
+	run
+	has '--tor '
+	lacks --psiphon
+	test_psiphon_dns=1.1.1.1
+	test_tor_mode=off
+	test_psiphon_mode=only
+	test_psiphon_transport=quic
+	run
+	grep -q 'QUIC-OSSH' "$PSI_RUNTIME/profile.json" || fail quic
+	test_upstream_proxy=socks5://127.0.0.1:1080
+	reject 'QUIC behind upstream'
+	test_upstream_proxy=''
+	test_tor_mode=tunnel
+	test_psiphon_mode=tunnel
+done
+echo 'Managed Psiphon profile and Tor isolation checks passed'

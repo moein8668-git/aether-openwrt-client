@@ -424,3 +424,99 @@ valid_listeners() {
 	done
 	return 0
 }
+
+# Private profile for generated commands only. The core overlays these keys on
+# its built-in JSON, then enforces its own listening ports and state directory.
+PSI_RUNTIME=/var/run/aether-psiphon
+
+psi_ipv4() {
+	printf '%s\n' "$1" | awk -F. '
+		NR != 1 || NF != 4 {bad=1}
+		{for(i=1;i<=4;i++) if($i !~ /^[0-9]+$/ || $i+0>255 || $i ~ /^0[0-9]/) bad=1}
+		END {exit bad}'
+}
+
+psi_profile() {
+	local transport fast dns count=0 rest ip list='' workers='' protocols='' tmp
+	config_get psi_config main psiphon_config ''
+	config_get transport main psiphon_transport auto
+	config_get fast main psiphon_fast 0
+	config_get dns main psiphon_dns ''
+	case "$transport" in
+		auto|'') ;;
+		tls) protocols='"TLS-OSSH","UNFRONTED-MEEK-HTTPS-OSSH"' ;;
+		ssh) protocols='"SSH","OSSH"' ;;
+		quic)
+			if [ "$psiphon_mode" = tunnel ] || [ -n "$upstream_proxy" ]; then
+				settings_error 'Psiphon QUIC requires a direct connection without an upstream or WARP carrier'
+				return 1
+			fi
+			protocols='"QUIC-OSSH"' ;;
+		*) settings_error 'Unknown Psiphon transport'; return 1 ;;
+	esac
+	if [ -n "$protocols" ] && [ "$psiphon_front" = cdn ]; then
+		settings_error 'Use Auto transport with CDN fronting'
+		return 1
+	fi
+	[ "$fast" = 1 ] && workers=',"ConnectionWorkerPoolSize":16,"ConnectionWorkerPoolMaxSize":16'
+	if [ -n "$dns" ]; then
+		case "$dns" in *,) settings_error 'Empty DNS address'; return 1 ;; esac
+		rest="$dns,"
+		while [ -n "$rest" ]; do
+			ip="${rest%%,*}"; rest="${rest#*,}"
+			count=$((count+1))
+			psi_ipv4 "$ip" && [ "$count" -le 6 ] || { settings_error 'Invalid Psiphon DNS list'; return 1; }
+			list="${list}${list:+,}\"$ip\""
+		done
+	fi
+	[ -n "$protocols$workers$list" ] || return 0
+	if [ -n "$psi_config" ]; then
+		settings_error 'Choose either custom Psiphon JSON or managed transport, DNS and worker settings'
+		return 1
+	fi
+	case "$handshake_via" in ??) settings_error 'A regional handshake helper shares the Psiphon profile. Clear managed overrides first.'; return 1 ;; esac
+	[ ! -L "$PSI_RUNTIME" ] && mkdir -p -m 700 "$PSI_RUNTIME" &&
+		[ ! -d "$PSI_RUNTIME/profile.json" ] || return 1
+	tmp=$(mktemp "$PSI_RUNTIME/profile.XXXXXX") || return 1
+	psi_config="$PSI_RUNTIME/profile.json"
+	(
+		printf '{"DisableTactics":true%s' "$workers"
+		if [ -n "$protocols" ]; then printf ',"LimitTunnelProtocols":[%s]' "$protocols"; fi
+		if [ -n "$list" ]; then
+			printf ',"DNSResolverPreferredAlternateServers":[%s],"DNSResolverPreferAlternateServerProbability":1' "$list"
+		fi
+		printf '}\n'
+	) >"$tmp" && mv -f "$tmp" "$psi_config" || { rm -f "$tmp"; return 1; }
+}
+
+# Check only explicitly configured public IPv4 edges. A timeout never changes
+# the candidate list. TLS reachability does not imply a working Psiphon exit.
+psi_edge_check() (
+	local host="$1" ip="$2" elapsed
+	valid_domain "$host" && psi_ipv4 "$ip" || { echo 'Invalid hostname or IPv4'; return 1; }
+	case "$ip" in
+		0.*|10.*|127.*|169.254.*|172.1[6-9].*|172.2?.*|172.3[01].*|192.168.*|192.0.0.*|192.0.2.*|198.51.100.*|203.0.113.*|100.6[4-9].*|100.[789]?.*|100.1[01]?.*|100.12[0-7].*|198.1[89].*|22[4-9].*|23?.*|24?.*|25?.*) echo 'Non-public address'; return 1 ;;
+	esac
+	if elapsed=$(curl -q -sS --noproxy '*' --head --output /dev/null --connect-timeout 2 --max-time 3 \
+		--resolve "$host:443:$ip" --write-out '%{time_appconnect}' "https://$host/" 2>/dev/null); then
+		printf '%s TLS %ss\n' "$ip" "$elapsed"
+	else
+		echo "$ip unreachable or certificate mismatch"
+		return 1
+	fi
+)
+
+psi_precheck() (
+	local host ips ip result count=0
+	config_get host main psiphon_cdn_sni ''
+	config_get ips main psiphon_cdn_ips ''
+	host=${host%%[ ,;]*}
+	[ -n "$host" ] && [ -n "$ips" ] || { logger -t aether 'Psiphon pre-check needs edge IPs and SNI'; exit 0; }
+	set -f
+	for ip in $(printf '%s' "$ips" | tr ',;' '  '); do
+		( result=$(psi_edge_check "$host" "$ip"); logger -t aether "Psiphon pre-check $result" ) &
+		count=$((count+1))
+		[ "$count" -lt 4 ] || break
+	done
+	wait
+)

@@ -162,6 +162,7 @@ start_service() {
 	local quic_v2 ech tor_mode tor_bind tor_dir tor_bridges
 	local tor_relays tor_relay_ports tor_bridge_file tor_http
 	local exit_loc exit_loc_secs stats stats_secs
+	local psi_config psi_probe
 	local psiphon_mode psiphon_bind psiphon_http psiphon_front psiphon_region psiphon_dir
 	local command_mode custom_command
 	local manual_args
@@ -340,6 +341,13 @@ start_service() {
 
 	if [ "$command_mode" != manual ]; then
 		prepare_transport || return 1
+		if [ "$supports_v24" = 1 ] && [ "${psiphon_mode:-off}" != off ]; then
+			psi_profile || return 1
+			config_get psi_probe main psiphon_precheck 0
+			if [ "$psi_probe" = 1 ] && [ "$psiphon_front" = cdn ]; then
+				psi_precheck
+			fi
+		fi
 	fi
 	local command="$PROG"
 	if [ -x "$RUNNER" ]; then
@@ -659,7 +667,8 @@ start_service() {
 					procd_append_param command --psiphon-bind "$psiphon_bind"
 			fi
 			if [ "$supports_v24" = 1 ]; then
-				append_core_values psiphon_config:--psiphon-config psiphon_bin:--psiphon-bin \
+				[ -z "$psi_config" ] || procd_append_param command --psiphon-config "$psi_config"
+				append_core_values psiphon_bin:--psiphon-bin \
 					psiphon_cdn_ips:--psiphon-cdn-ips psiphon_cdn_sni:--psiphon-cdn-sni \
 					psiphon_cdn_sets:--psiphon-cdn-sets psiphon_server_entries:--psiphon-server-entries
 			fi
