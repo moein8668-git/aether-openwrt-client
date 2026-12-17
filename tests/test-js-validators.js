@@ -128,5 +128,20 @@ rejects('padding text', 'aetherCheckTlsPadding', ['abc']);
 rejects('padding empty', 'aetherCheckTlsPadding', ['']);
 rejects('padding space', 'aetherCheckTlsPadding', ['6000 ']);
 
+process.exitCode = (fail === 0 ? 0 : 1);
+
+const carriers = src.slice(src.indexOf('function aetherCheckCarriers'), src.indexOf('function aetherEffectiveProto'));
+const checkPair = new Function(carriers + 'return aetherCheckCarriers;')();
+const modes = ['off', 'tunnel', 'reverse', 'only'];
+for (const tor of modes) {
+	for (const psi of modes) {
+		const legal = tor === 'off' || psi === 'off' ||
+			['reverse:tunnel', 'tunnel:reverse', 'tunnel:tunnel'].includes(tor + ':' + psi);
+		for (const proto of ['masque', 'gool-modern', 'mim', 'wg', 'gool']) {
+			const reverseOK = !['wg', 'gool'].includes(proto) || ![tor, psi].includes('reverse');
+			assert.strictEqual(checkPair(tor, psi, proto) === true, legal && reverseOK, [tor, psi, proto].join(':'));
+			pass++;
+		}
+	}
+}
 console.log('js validator tests: ' + pass + ' passed, ' + fail + ' failed');
-process.exit(fail === 0 ? 0 : 1);

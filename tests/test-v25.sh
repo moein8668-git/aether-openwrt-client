@@ -107,4 +107,63 @@ test_custom_command='--bind 127.0.0.1:1888 --handshake-via socks5://user:secret@
 reject 'manual helper credentials'
 version=''
 reject 'unknown core'
-echo 'v2.5 service checks passed'
+test_command_mode=generated
+test_protocol=masque
+test_opener=''
+test_masque_sni=''
+test_dns=1.1.1.1,1.0.0.1
+test_insecure=1
+test_tor_pt_dir=/usr/bin/pt
+test_psiphon_cdn_sets=vercel
+test_http_proxy=127.0.0.1:8181
+for version in 2.5.0 2.4.0; do
+	for test_tor_mode in off tunnel reverse only; do
+		for test_psiphon_mode in off tunnel reverse only; do
+			case "$test_tor_mode:$test_psiphon_mode" in
+				off:*|*:off|tunnel:tunnel|reverse:tunnel|tunnel:reverse) run ;;
+				*) reject "$test_tor_mode:$test_psiphon_mode"; continue ;;
+			esac
+			has '--dns 1.1.1.1,1.0.0.1'
+			if [ "$version" = 2.4.0 ]; then lacks --insecure; else has --insecure; fi
+			if [ "$test_tor_mode" = off ]; then lacks --tor-pt-dir; else has '--tor-pt-dir /usr/bin/pt'; fi
+			if [ "$test_psiphon_mode" = off ]; then lacks --psiphon-cdn-sets; else has '--psiphon-cdn-sets vercel'; fi
+			case "$test_tor_mode:$test_psiphon_mode" in
+				only:*|*:only) lacks --http-proxy; lacks --tor-bind; lacks --psiphon-bind ;;
+				*) has '--http-proxy 127.0.0.1:8181' ;;
+			esac
+		done
+	done
+	test_tor_mode=tunnel
+	test_psiphon_mode=tunnel
+	test_psiphon_bind=127.0.0.1:1820
+	reject 'duplicate SOCKS listeners'
+	test_psiphon_bind=127.0.0.1:1821
+	test_tor_http=0.0.0.0:1821
+	reject 'wildcard collision'
+	test_tor_http=127.0.0.1:65536
+	reject 'bad Tor HTTP'
+	test_tor_http=''
+	test_psiphon_http=127.0.0.1:8181
+	reject 'duplicate HTTP listeners'
+	test_psiphon_http=''
+	test_command_mode=manual
+	test_custom_command='--tor-reverse --psiphon-reverse'
+	reject 'manual double reverse'
+	test_custom_command='--tor --psiphon --psiphon-bind=127.0.0.1:1820'
+	reject 'manual duplicate side ports'
+	test_custom_command='--tor --psiphon --tor-http 127.0.0.1:1819'
+	reject 'manual HTTP on default bind'
+	test_custom_command='--tor --psiphon-reverse'
+	run
+	test_custom_command='--tor-only --psiphon'
+	reject 'manual ignored service'
+	test_command_mode=generated
+	test_protocol=mim
+	test_mim_scan=1
+	test_mim_outer=127.0.0.1:443
+	run
+	has --mim-scan
+	lacks --mim-outer
+	test_protocol=masque
+done
+echo 'v2.5 and v2.4 service checks passed'

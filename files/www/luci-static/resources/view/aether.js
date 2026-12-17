@@ -146,6 +146,16 @@ function aetherCheckNat64(value, parseIPv6) {
 	}) || 'Use auto, off, NL, GB, FI, US or IPv6 /96 prefixes separated by commas';
 }
 
+function aetherCheckCarriers(tor, psi, proto) {
+	if ((tor === 'only' && psi !== 'off') || (psi === 'only' && tor !== 'off'))
+		return 'Only mode requires the other service to be off.';
+	if (tor === 'reverse' && psi === 'reverse')
+		return 'Choose one reverse carrier. The other service can run through WARP.';
+	if ((tor === 'reverse' || psi === 'reverse') && !/^(masque|mim|gool-modern)$/.test(proto))
+		return 'Reverse requires MASQUE, MIM or modern gool.';
+	return true;
+}
+
 /* Maps the stored protocol plus gool_mode to the profile/option family. */
 function aetherEffectiveProto(protocol, goolMode, supportsV23) {
 	if (protocol === 'gool' && supportsV23 && goolMode !== 'classic')
@@ -1085,6 +1095,30 @@ return view.extend({
 				return aetherEffectiveProto(proto, mode, supportsV23);
 			}
 
+			function validateCarrier(section, value) {
+				var map = this.map;
+				function field(name, fallback) {
+					var opt = map.lookupOption(name, section)[0];
+					return opt && opt.formvalue(section) || fallback;
+				}
+				if (field('command_mode', 'generated') === 'manual')
+					return true;
+				if (supportsV25 && value === 'reverse' && field('handshake_via', ''))
+					return 'Clear Handshake Via before choosing reverse mode.';
+				return aetherCheckCarriers(this.option === 'tor_mode' ? value : field('tor_mode', 'off'),
+					this.option === 'psiphon_mode' ? value : field('psiphon_mode', 'off'), currentEffectiveProto(section));
+			}
+
+			function advancedValues(section, fields, carrier) {
+				fields.forEach(function(spec) {
+					var opt = section.option(form.Value, spec[0], spec[1], spec[2] || '');
+					opt.rmempty = true;
+					opt.retain = true;
+					if (carrier)
+						opt.depends(carrier, /^(tunnel|reverse|only)$/);
+				});
+			}
+
 			if (supportsV23) {
 				o = s.option(form.ListValue, 'gool_mode', 'gool Flavor',
 					'Modern gool (default since core v2.3) runs WireGuard inside a MASQUE tunnel and supports the MASQUE options and reverse Tor/Psiphon. Classic gool is the older WireGuard-inside-WireGuard transport and uses the dual-hop settings below.');
@@ -1122,8 +1156,8 @@ return view.extend({
 
 			if (supportsV16) {
 				o = s.option(form.Value, 'http_proxy', 'HTTP CONNECT Proxy',
-					'Optional HTTP CONNECT listener. Leave empty to disable it.');
-				o.datatype = 'or(ipaddrport,string)';
+					'WARP HTTP CONNECT listener. In only mode use Tor HTTP or Psiphon HTTP instead.');
+				o.datatype = 'ipaddrport(1)';
 				o.rmempty = true;
 			}
 
@@ -1640,6 +1674,7 @@ return view.extend({
 
 				s = m.section(form.NamedSection, 'main', 'aether', 'Tor (Core v2)');
 				o = s.option(form.ListValue, 'tor_mode', 'Tor Mode');
+				o.validate = validateCarrier;
 				o.value('off', 'Off');
 				o.value('tunnel', 'Tor through WARP');
 				o.value('reverse', supportsV23 ? 'WARP through Tor (MASQUE or modern gool)' : 'WARP through Tor (MASQUE only)');
@@ -1648,9 +1683,15 @@ return view.extend({
 
 				o = s.option(form.Value, 'tor_bind', 'Tor SOCKS5 Listen Address');
 				o.default = '127.0.0.1:1820';
-				o.datatype = 'ipaddrport';
+				o.datatype = 'ipaddrport(1)';
 				o.depends('tor_mode', 'tunnel');
 				o.depends('tor_mode', 'reverse');
+
+				if (supportsV24)
+					advancedValues(s, [
+						['tor_pt', 'Tor transport binary', 'Trusted [name=]/absolute/path. Runs with service privileges.'],
+						['tor_pt_dir', 'Tor transport search directory', 'Use a trusted directory only.']
+					], 'tor_mode');
 
 				o = s.option(form.Value, 'tor_dir', 'Tor State Directory');
 				o.rmempty = true;
@@ -1685,7 +1726,7 @@ return view.extend({
 
 					o = s.option(form.Value, 'tor_http', 'Tor HTTP CONNECT',
 						'Optional ip:port for an HTTP CONNECT listener on the Tor exit. Leave empty to disable.');
-					o.datatype = 'ipaddrport';
+					o.datatype = 'ipaddrport(1)';
 					o.rmempty = true;
 					o.depends('tor_mode', /^(tunnel|reverse|only)$/);
 				}
@@ -1695,6 +1736,7 @@ return view.extend({
 				s = m.section(form.NamedSection, 'main', 'aether', 'Psiphon (Core v2.1)');
 				o = s.option(form.ListValue, 'psiphon_mode', 'Psiphon Mode',
 					'Needs the psiphon-tunnel-core binary in /usr/bin/pt (installed from the core archive). Reverse forces MASQUE HTTP/2.');
+				o.validate = validateCarrier;
 				o.value('off', 'Off');
 				o.value('tunnel', 'Psiphon through WARP');
 				o.value('reverse', supportsV23 ? 'WARP through Psiphon (MASQUE or modern gool)' : 'WARP through Psiphon (MASQUE only)');
@@ -1703,13 +1745,13 @@ return view.extend({
 
 				o = s.option(form.Value, 'psiphon_bind', 'Psiphon SOCKS5 Listen Address');
 				o.default = '127.0.0.1:1821';
-				o.datatype = 'ipaddrport';
+				o.datatype = 'ipaddrport(1)';
 				o.depends('psiphon_mode', 'tunnel');
 				o.depends('psiphon_mode', 'reverse');
 
 				o = s.option(form.Value, 'psiphon_http', 'Psiphon HTTP CONNECT',
 					'Optional ip:port for an HTTP CONNECT listener on the Psiphon exit.');
-				o.datatype = 'ipaddrport';
+				o.datatype = 'ipaddrport(1)';
 				o.rmempty = true;
 				o.depends('psiphon_mode', /^(tunnel|reverse|only)$/);
 
@@ -1725,10 +1767,45 @@ return view.extend({
 				o.rmempty = true;
 				o.depends('psiphon_mode', /^(tunnel|reverse|only)$/);
 
+				if (supportsV24)
+					advancedValues(s, [
+						['psiphon_config', 'Psiphon JSON config path'],
+						['psiphon_bin', 'Psiphon executable', 'Trusted absolute path only. Runs with service privileges.'],
+						['psiphon_server_entries', 'Psiphon server entries file'],
+						['psiphon_cdn_ips', 'CDN edge IPs'],
+						['psiphon_cdn_sni', 'CDN server names'],
+						['psiphon_cdn_sets', 'Built-in CDN sets', 'Comma-separated names. Empty uses the core defaults.']
+					], 'psiphon_mode');
+
 				o = s.option(form.Value, 'psiphon_dir', 'Psiphon State Directory');
 				o.rmempty = true;
 				o.depends('psiphon_mode', /^(tunnel|reverse|only)$/);
 			}
+			if (supportsV24) {
+				s = m.section(form.NamedSection, 'main', 'aether', 'Advanced core settings',
+					'Optional overrides for generated commands. Leave empty to keep core defaults.');
+				advancedValues(s, [
+					['dns', 'Tunnel DNS servers', 'Comma-separated IP addresses.'],
+					['mark', 'Outbound socket mark (SO_MARK)'],
+					['routes', 'Routing rules file', 'Path to a file with [block] and [direct] sections.'],
+					['route_block', 'Block destinations'],
+					['route_direct', 'Direct destinations', 'Matching traffic bypasses the tunnel.'],
+					['wg_config', 'WireGuard identity file', 'Use a private path separate from the MASQUE identity.'],
+					['masque_config', 'MASQUE identity file']
+				]);
+				o = s.option(form.Flag, 'wiw_scan', 'Scan both classic gool hops', 'Overrides saved hop addresses.');
+				o.depends({ protocol: 'gool', gool_mode: 'classic' });
+				o.retain = true;
+				o = s.option(form.Flag, 'mim_scan', 'Scan MIM outer hop', 'Overrides saved MIM addresses.');
+				o.depends('protocol', 'mim');
+				o.retain = true;
+				if (supportsV25) {
+					o = s.option(form.Flag, 'insecure', 'Skip certificate root checks (unsafe)',
+						'Diagnostic use only. Allows interception, including Zero Trust sign-in. Disable after testing.');
+					o.default = '0';
+				}
+			}
+
 			s = m.section(form.NamedSection, 'main', 'aether', 'Custom Command',
 				'Take full control of the core command line. Generated mode shows the running command read-only; switch to Manual to type your own arguments (space-separated, no quotes). Manual commands still launch through aether-run, so Zero Trust secrets stay out of process listings. Applies on restart.');
 

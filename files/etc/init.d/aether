@@ -72,6 +72,16 @@ append_tls_options() {
 	done
 }
 
+# Fixed option names only. Values remain single procd arguments, including
+# spaces in paths, bridge lines and routing lists.
+append_core_values() {
+	local pair val
+	for pair in "$@"; do
+		config_get val main "${pair%%:*}" ''
+		[ -z "$val" ] || procd_append_param command "${pair#*:}" "$val"
+	done
+}
+
 settings_error() {
 	logger -t aether "ERROR: $*"
 	echo "aether: $*" >&2
@@ -84,7 +94,24 @@ check_transport_option() {
 }
 
 prepare_transport() {
-	valid_listener "$socks_listen" || { settings_error 'Invalid socks_listen (use IP:port or [IPv6]:port, port 1-65535)'; return 1; }
+	valid_carriers "$tor_mode" "$psiphon_mode" || {
+		settings_error 'Only mode requires the other service off. Choose at most one reverse carrier.'
+		return 1
+	}
+	case "$tor_mode" in
+		off|'') tor_bind=''; tor_http='' ;;
+		only) tor_bind=''; http_proxy='' ;;
+		*) tor_bind="${tor_bind:-127.0.0.1:1820}" ;;
+	esac
+	case "$psiphon_mode" in
+		off|'') psiphon_bind=''; psiphon_http='' ;;
+		only) psiphon_bind=''; http_proxy='' ;;
+		*) psiphon_bind="${psiphon_bind:-127.0.0.1:1821}" ;;
+	esac
+	valid_listeners "$socks_listen" "$http_proxy" "$tor_bind" "$tor_http" "$psiphon_bind" "$psiphon_http" || {
+		settings_error 'Invalid or overlapping proxy listeners. Use distinct IP:port or [IPv6]:port addresses.'
+		return 1
+	}
 	[ "$reverse_ok" = 1 ] && [ "$supports_v24" = 1 ] || return 0
 	if ! core_supports_v25 "$installed_version"; then
 		case "$masque_sni" in
@@ -281,8 +308,8 @@ start_service() {
 		if [ -z "$manual_args" ]; then
 			logger -t aether "Manual command mode with empty custom_command; falling back to generated flags"
 			command_mode=generated
-		elif core_supports_v25 "$installed_version" && ! valid_manual_transport "$manual_args"; then
-			settings_error 'Check manual --bind or use generated mode for an authenticated handshake proxy'
+		elif core_supports_v24 "$installed_version" && ! valid_manual_transport "$manual_args"; then
+			settings_error 'Check manual carrier modes and --bind or use generated mode for an authenticated handshake proxy'
 			return 1
 		fi
 	fi
@@ -371,8 +398,14 @@ start_service() {
 	# v2.3+ ANY --wiw-* flag selects the classic gool, so these must never be
 	# emitted for the modern (WireGuard-in-MASQUE) gool.
 	if [ "$supports_v19" -eq 1 ] && [ "$protocol" = "gool" ] && [ "$gool_modern" -eq 0 ]; then
-		[ -n "$wiw_outer" ] && procd_append_param command --wiw-outer "$wiw_outer"
-		[ -n "$wiw_inner" ] && procd_append_param command --wiw-inner "$wiw_inner"
+		local wiw_scan
+		config_get wiw_scan main wiw_scan '0'
+		if [ "$supports_v24" = 1 ] && [ "$wiw_scan" = 1 ]; then
+			procd_append_param command --wiw-scan
+		else
+			[ -n "$wiw_outer" ] && procd_append_param command --wiw-outer "$wiw_outer"
+			[ -n "$wiw_inner" ] && procd_append_param command --wiw-inner "$wiw_inner"
+		fi
 	fi
 	# Modern gool dials its WireGuard hop from inside the MASQUE tunnel.
 	if [ "$gool_modern" -eq 1 ] && [ -n "$gool_peer" ]; then
@@ -380,9 +413,15 @@ start_service() {
 	fi
 	# Core v2 MASQUE-in-MASQUE endpoints are separate from gool endpoints.
 	if [ "$supports_v20" -eq 1 ] && [ "$protocol" = "mim" ]; then
-		[ -n "$mim_outer" ] && procd_append_param command --mim-outer "$mim_outer"
-		[ -n "$mim_inner" ] && procd_append_param command --mim-inner "$mim_inner"
-		[ -n "$mim_peers" ] && procd_append_param command --mim-peers "$mim_peers"
+		local mim_scan
+		config_get mim_scan main mim_scan '0'
+		if [ "$supports_v24" = 1 ] && [ "$mim_scan" = 1 ]; then
+			procd_append_param command --mim-scan
+		else
+			[ -n "$mim_outer" ] && procd_append_param command --mim-outer "$mim_outer"
+			[ -n "$mim_inner" ] && procd_append_param command --mim-inner "$mim_inner"
+			[ -n "$mim_peers" ] && procd_append_param command --mim-peers "$mim_peers"
+		fi
 	fi
 	case "$protocol" in
 		masque)
@@ -506,6 +545,14 @@ start_service() {
 		[ -n "$api_host" ] && procd_append_param command --api-host "$api_host"
 		[ -n "$api_sni" ] && procd_append_param command --api-sni "$api_sni"
 		append_tls_options
+		append_core_values dns:--dns mark:--mark routes:--routes \
+			route_block:--route-block route_direct:--route-direct \
+			wg_config:--wg-config masque_config:--masque-config
+		if core_supports_v25 "$installed_version"; then
+			local insecure
+			config_get insecure main insecure '0'
+			[ "$insecure" = 1 ] && procd_append_param command --insecure
+		fi
 	fi
 	# Gateway certificate pinning: on by default with --team (core v2.4),
 	# "1" forces it on without a team. "0" is delivered through the
@@ -549,9 +596,12 @@ start_service() {
 				return 1 ;;
 		esac
 		if [ "$tor_mode" != "off" ] && [ -n "$tor_mode" ]; then
-		check_tor_parents
+			check_tor_parents
 			if [ "$tor_mode" = "tunnel" ] || [ "$tor_mode" = "reverse" ]; then
 				[ -n "$tor_bind" ] && procd_append_param command --tor-bind "$tor_bind"
+			fi
+			if [ "$supports_v24" = 1 ]; then
+				append_core_values tor_pt:--tor-pt tor_pt_dir:--tor-pt-dir
 			fi
 			[ -n "$tor_dir" ] && procd_append_param command --tor-dir "$tor_dir"
 			case "$tor_bridges" in
@@ -587,11 +637,6 @@ start_service() {
 		if [ "$stats" = "1" ] && [ -n "$stats_secs" ] && [ "$stats_secs" != "60" ]; then
 			procd_append_param command --stats-secs "$stats_secs"
 		fi
-		if [ "$tor_mode" = "only" ] && [ "$psiphon_mode" = "only" ]; then
-			logger -t aether "ERROR: tor_mode=only and psiphon_mode=only cannot both be set"
-			procd_close_instance
-			return 1
-		fi
 		case "$psiphon_mode" in
 			off|'') ;;
 			tunnel) procd_append_param command --psiphon ;;
@@ -612,6 +657,11 @@ start_service() {
 			if [ "$psiphon_mode" = "tunnel" ] || [ "$psiphon_mode" = "reverse" ]; then
 				[ -n "$psiphon_bind" ] &&
 					procd_append_param command --psiphon-bind "$psiphon_bind"
+			fi
+			if [ "$supports_v24" = 1 ]; then
+				append_core_values psiphon_config:--psiphon-config psiphon_bin:--psiphon-bin \
+					psiphon_cdn_ips:--psiphon-cdn-ips psiphon_cdn_sni:--psiphon-cdn-sni \
+					psiphon_cdn_sets:--psiphon-cdn-sets psiphon_server_entries:--psiphon-server-entries
 			fi
 			[ -n "$psiphon_http" ] &&
 				procd_append_param command --psiphon-http "$psiphon_http"

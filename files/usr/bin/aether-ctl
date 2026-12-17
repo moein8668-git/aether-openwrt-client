@@ -645,7 +645,7 @@ do_test() {
 		[ -z "$socks" ] && socks=$(manual_opt "$custom" --socks)
 	fi
 	[ -z "$socks" ] && socks=$(uci_get socks_listen)
-	socks=$(echo "$socks" | sed 's/0\.0\.0\.0/127.0.0.1/')
+	socks=$(local_proxy_address "$socks")
 	[ -z "$socks" ] && socks="127.0.0.1:1819"
 
 	# Check curl is installed
@@ -724,7 +724,7 @@ do_check_ip() {
 		[ -z "$socks" ] && socks=$(manual_opt "$custom" --socks)
 	fi
 	[ -z "$socks" ] && socks=$(uci_get socks_listen)
-	socks=$(echo "$socks" | sed 's/0\.0\.0\.0/127.0.0.1/')
+	socks=$(local_proxy_address "$socks")
 	[ -z "$socks" ] && socks="127.0.0.1:1819"
 
 	# Check curl is installed
@@ -869,7 +869,7 @@ do_check_tor() {
 			return 1
 		fi
 		case " $custom " in
-			*" --tor-only "*) socks=$(manual_opt "$custom" --bind) ;;
+			*" --tor-only "*) socks=$(manual_primary_listener "$custom") ;;
 			*) socks=$(manual_opt "$custom" --tor-bind) ;;
 		esac
 	else
@@ -882,12 +882,13 @@ do_check_tor() {
 		esac
 		if [ "$tor_mode" = "only" ]; then
 			socks=$(uci_get socks_listen)
+			socks="${socks:-127.0.0.1:1819}"
 		else
 			socks=$(uci_get tor_bind)
 		fi
 	fi
 	# Always use 127.0.0.1 for local test even if UCI has 0.0.0.0
-	socks=$(echo "$socks" | sed 's/0\.0\.0\.0/127.0.0.1/')
+	socks=$(local_proxy_address "$socks")
 	[ -z "$socks" ] && socks="127.0.0.1:1820"
 
 	if ! command -v curl >/dev/null 2>&1; then
@@ -952,7 +953,7 @@ do_check_psiphon() {
 			return 1
 		fi
 		case " $custom " in
-			*" --psiphon-only "*) socks=$(manual_opt "$custom" --bind) ;;
+			*" --psiphon-only "*) socks=$(manual_primary_listener "$custom") ;;
 			*) socks=$(manual_opt "$custom" --psiphon-bind) ;;
 		esac
 	else
@@ -965,11 +966,12 @@ do_check_psiphon() {
 		esac
 		if [ "$psiphon_mode" = "only" ]; then
 			socks=$(uci_get socks_listen)
+			socks="${socks:-127.0.0.1:1819}"
 		else
 			socks=$(uci_get psiphon_bind)
 		fi
 	fi
-	socks=$(echo "$socks" | sed 's/0\.0\.0\.0/127.0.0.1/')
+	socks=$(local_proxy_address "$socks")
 	[ -z "$socks" ] && socks="127.0.0.1:1821"
 
 	if ! command -v curl >/dev/null 2>&1; then
@@ -1400,12 +1402,9 @@ do_set() {
 					return 1
 				fi
 			fi
-			if [ "$value" = "only" ]; then
-				proto_psiphon=$(uci_get psiphon_mode)
-				if [ "$proto_psiphon" = "only" ]; then
-					log_err "tor_mode=only cannot be combined with psiphon_mode=only"
-					return 1
-				fi
+			if ! valid_carriers "$value" "$(uci_get psiphon_mode)"; then
+				log_err "tor_mode=only cannot be combined with psiphon_mode=only or any active psiphon mode. Only one reverse carrier is allowed."
+				return 1
 			fi ;;
 		tor_bind)
 			case "$value" in
@@ -1453,12 +1452,9 @@ do_set() {
 					return 1
 				fi
 			fi
-			if [ "$value" = "only" ]; then
-				proto_tor=$(uci_get tor_mode)
-				if [ "$proto_tor" = "only" ]; then
-					log_err "psiphon_mode=only cannot be combined with tor_mode=only"
-					return 1
-				fi
+			if ! valid_carriers "$value" "$(uci_get tor_mode)"; then
+				log_err "psiphon_mode=only cannot be combined with tor_mode=only or any active tor mode. Only one reverse carrier is allowed."
+				return 1
 			fi ;;
 		psiphon_bind)
 			case "$value" in

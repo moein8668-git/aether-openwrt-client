@@ -468,3 +468,11 @@ Use `--purge` only when you also want to delete `/etc/config/aether` and
   CBIAbstractValue` means a cached page referencing a widget your form.js
   lacks — hard-refresh (`Ctrl+F5`).
 - If LuCI is stale, use a private window or a fresh browser before reinstalling.
+
+## Combining Tor and Psiphon
+
+Both can run through WARP. One can carry WARP in reverse while the other runs inside it. Reverse needs MASQUE, MIM or modern gool. Clear Handshake Via first. For either **only** mode, turn the other service off. Use the main SOCKS address and the chosen service’s HTTP address. The WARP HTTP listener is inactive. Choose distinct ports for wildcard and loopback listeners.
+
+On core 2.4 and 2.5, LuCI can override Tor transport paths, Psiphon fronting lists, server entries and configuration. Use trusted executable paths only. Advanced core settings include tunnel DNS, socket marking, routing rules and separate identity paths. Direct rules bypass WARP. Keep private identity files backed up. Scan switches override saved endpoints without erasing them.
+
+Keep **Skip certificate root checks** off. It weakens verification of sign-in and downloads. Generated commands omit this switch on 2.4. Clear it before downgrading so it cannot reactivate on upgrade. Review manual arguments separately before changing versions.

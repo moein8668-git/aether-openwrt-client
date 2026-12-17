@@ -176,6 +176,22 @@ manual_opt() {
 	echo "$val"
 }
 
+manual_primary_listener() (
+	set -f
+	local addr
+	addr=$(manual_opt "$1" --bind)
+	[ -n "$addr" ] || addr=$(manual_opt "$1" --socks)
+	echo "${addr:-127.0.0.1:1819}"
+)
+
+local_proxy_address() {
+	case "$1" in
+		0.0.0.0:*) echo "127.0.0.1:${1##*:}" ;;
+		'[::]:'*) echo "[::1]:${1##*:}" ;;
+		*) echo "$1" ;;
+	esac
+}
+
 # A held SOCKS port or the outer MASQUE hop alone does not mean gool is ready.
 warp_protocol() {
 	local args proto
@@ -300,19 +316,36 @@ valid_listener() {
 # Use the same whitespace splitting as the manual launcher, without globbing.
 valid_manual_transport() (
 	set -f
-	local word prev=""
+	local word prev="" tor=off psi=off
+	local bind=127.0.0.1:1819 http='' tb=127.0.0.1:1820 pb=127.0.0.1:1821 th='' ph=''
+	local key value
 	for word in $1; do
-		case "$prev" in
-			--bind|--socks) valid_listener "$word" || return 1 ;;
-			--handshake-via) case "$word" in *@*) return 1 ;; esac ;;
+		case "$word" in
+			--tor|--tor-only|--tor-reverse) tor="${word#--tor-}" ;;
+			--psiphon|--psiphon-only|--psiphon-reverse) psi="${word#--psiphon-}" ;;
 		esac
 		case "$word" in
-			--bind=*|--socks=*) valid_listener "${word#*=}" || return 1 ;;
-			--handshake-via=*@*) return 1 ;;
+			--*=*) key="${word%%=*}"; value="${word#*=}" ;;
+			*) key="$prev"; value="$word" ;;
+		esac
+		case "$key" in
+			--bind|--socks) bind="$value" ;;
+			--http-proxy) http="$value" ;;
+			--tor-bind) tb="$value" ;;
+			--tor-http) th="$value" ;;
+			--psiphon-bind) pb="$value" ;;
+			--psiphon-http) ph="$value" ;;
+			--handshake-via) case "$value" in *@*) return 1 ;; esac ;;
 		esac
 		prev="$word"
 	done
-	case "$prev" in --bind|--socks|--handshake-via) return 1 ;; esac
+	case "$prev" in
+		--bind|--socks|--http-proxy|--tor-bind|--tor-http|--psiphon-bind|--psiphon-http|--handshake-via) return 1 ;;
+	esac
+	valid_carriers "$tor" "$psi" || return 1
+	case "$tor" in off) tb=''; th='' ;; only) tb='' ;; esac
+	case "$psi" in off) pb=''; ph='' ;; only) pb='' ;; esac
+	[ -n "$bind" ] && valid_listeners "$bind" "$http" "$tb" "$th" "$pb" "$ph"
 )
 
 # Authenticated helper URLs must not appear in LuCI's uci.get response.
@@ -359,4 +392,35 @@ valid_v25_option() {
 		nat64:*|masque_sni:*) valid_core_list "$1" "$2" ;;
 		*) return 1 ;;
 	esac
+}
+
+# Only modes return before the other service starts. Reverse has one carrier.
+valid_carriers() {
+	case "${1:-off}:${2:-off}" in
+		off:*|*:off) return 0 ;;
+		only:*|*:only|reverse:reverse) return 1 ;;
+	esac
+	return 0
+}
+
+valid_listeners() {
+	local addr host port other ip seen=''
+	for addr in "$@"; do
+		[ -n "$addr" ] || continue
+		valid_listener "$addr" || return 1
+		host="${addr%:*}"
+		port="${addr##*:}"
+		for other in $seen; do
+			[ "$port" -eq "${other##*:}" ] || continue
+			ip="${other%:*}"
+			[ "$ip" != "$host" ] || return 1
+			case "$host,$ip" in
+				'[::],'*|*',[::]') return 1 ;;
+				'['*|*',['*) continue ;;
+				0.0.0.0,*|*,0.0.0.0) return 1 ;;
+			esac
+		done
+		seen="$seen $addr"
+	done
+	return 0
 }
