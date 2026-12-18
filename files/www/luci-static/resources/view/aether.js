@@ -146,6 +146,16 @@ function aetherCheckNat64(value, parseIPv6) {
 	}) || 'Use auto, off, NL, GB, FI, US or IPv6 /96 prefixes separated by commas';
 }
 
+function aetherCheckCarriers(tor, psi, proto) {
+	if ((tor === 'only' && psi !== 'off') || (psi === 'only' && tor !== 'off'))
+		return 'Only mode requires the other service to be off.';
+	if (tor === 'reverse' && psi === 'reverse')
+		return 'Choose one reverse carrier. The other service can run through WARP.';
+	if ((tor === 'reverse' || psi === 'reverse') && !/^(masque|mim|gool-modern)$/.test(proto))
+		return 'Reverse requires MASQUE, MIM or modern gool.';
+	return true;
+}
+
 /* Maps the stored protocol plus gool_mode to the profile/option family. */
 function aetherEffectiveProto(protocol, goolMode, supportsV23) {
 	if (protocol === 'gool' && supportsV23 && goolMode !== 'classic')
@@ -355,6 +365,108 @@ function extractLastFromLogs(logs, pattern) {
 	while ((m = re.exec(logs)) !== null)
 		last = m[1];
 	return last;
+}
+
+function torLines(text) {
+	var lines = [], seen = new Set();
+	String(text || '').split(/\r?\n/).forEach(function(raw, index) {
+		var line = raw.trim().replace(/^bridge\s+/i, '').replace(/[ \t]+/g, ' ');
+		if (!line || line[0] === '#' || seen.has(line)) return;
+		var parts = line.split(' '), kind = parts[0].includes(':') ? 'vanilla' : parts.shift();
+		var addr = (parts.shift() || '').match(/^(?:([0-9.]+)|\[([a-fA-F0-9:]+)\]):(\d+)$/);
+		if (!/^(vanilla|webtunnel|snowflake|obfs4|meek_lite)$/.test(kind) ||
+			!addr || Number(addr[3]) < 1 || Number(addr[3]) > 65535 ||
+			!(addr[1] ? validation.parseIPv4(addr[1]) : validation.parseIPv6(addr[2])) ||
+			line.length > 2048 || /[\x00-\x1f]/.test(line) || lines.length >= 128 ||
+			(kind === 'obfs4' && (!/ cert=\S+/.test(line) || !/ iat-mode=[012]( |$)/.test(line))) ||
+			(kind === 'webtunnel' && !/ url=https:\/\/\S+/.test(line)))
+			throw new Error('Check bridge line ' + (index + 1) + ' (maximum 128 unique lines).');
+		seen.add(line);
+		lines.push(line);
+	});
+	return lines;
+}
+
+function torSnapshot(logs, pid, now) {
+	var state = pid ? 'Waiting for Tor' : 'Aether stopped', pct = null, since = 0;
+	var lines = currentCoreLogs(logs || '', pid).split('\n').filter(function(line) {
+		return /\btor\b|tor_|arti_client|lyrebird/i.test(line) && !/psiphon/i.test(line);
+	}).map(function(line) {
+		var progress = line.match(/\btor ([^:]{1,60}):\s*(\d{1,3})%/i);
+		if (/bootstrapping tor/i.test(line)) { state = 'Starting'; pct = 0; since = 0; }
+		if (progress) { state = progress[1]; pct = Math.min(100, Number(progress[2])); since = 0; }
+		if (/tor is ready/i.test(line)) {
+			state = 'Ready';
+			pct = 100;
+			var stamp = line.match(/\[(\d{4}-\d\d-\d\dT[\d:.]+Z)/);
+			since = stamp ? Date.parse(stamp[1]) : 0;
+		}
+		if (/tor .*stopped|tor .*failed:/i.test(line)) { state = 'Interrupted'; pct = null; since = 0; }
+		return line.replace(/\b(?:cert|url|password|token)=\S+|https?:\/\/\S+/ig, '[hidden]')
+			.replace(/(?:\d{1,3}\.){3}\d{1,3}:\d+|\[[a-f0-9:]+\]:\d+|\b[a-f0-9]{40}\b/ig, '[hidden]');
+	});
+	if (since && now >= since) state += ' · ' + Math.floor((now - since) / 60000) + ' min since ready';
+	return { state: state, pct: pct, lines: lines };
+}
+
+function torCountry(text) {
+	return text.replace(/ ([A-Z]{2})$/, function(match, code) {
+		return match + ' ' + String.fromCodePoint(127397 + code.charCodeAt(0), 127397 + code.charCodeAt(1));
+	});
+}
+
+function psiSnapshot(logs, pid, now) {
+	var lines = currentCoreLogs(logs || '', pid).split('\n').filter(function(line) {
+		return /psiphon/i.test(line);
+	});
+	var regions = [], since = 0, state = pid ? 'Waiting for Psiphon activity' : 'Aether stopped';
+	lines.forEach(function(line) {
+		var match = line.match(/psiphon can leave from: ([A-Z ]+)/i);
+		if (match)
+			regions = match[1].toUpperCase().split(/ +/).filter(function(cc) { return /^[A-Z]{2}$/.test(cc); });
+		if (/starting psiphon from|psiphon lost its tunnel|psiphon stopped/i.test(line)) {
+			state = /stopped/i.test(line) ? 'Stopped' : 'Connecting';
+			since = 0;
+		}
+		if (/psiphon is ready/i.test(line)) {
+			state = 'Ready';
+			var stamp = line.match(/\[(\d{4}-\d\d-\d\dT[\d:.]+Z)/);
+			since = stamp ? Date.parse(stamp[1]) : 0;
+		}
+	});
+	if (since && now >= since)
+		state += ' · ' + Math.floor((now - since) / 60000) + ' min since ready';
+	return { state: state, regions: regions, logs: lines.slice(-35).join('\n') };
+}
+
+function psiTransportError(value, mode, front, upstream) {
+	if (!value || value === 'auto') return true;
+	if (front === 'cdn') return 'Select Auto transport when using CDN fronting.';
+	if (value === 'quic' && (mode === 'tunnel' || upstream))
+		return 'QUIC needs a direct Psiphon connection without an upstream proxy.';
+	return true;
+}
+
+function panelAction(label, output, run, question) {
+	var button = E('button', { type: 'button', 'class': 'cbi-button cbi-button-action' }, label);
+	button.onclick = function() {
+		if (button.disabled || (question && !window.confirm(question))) return;
+		button.disabled = true;
+		output.textContent = 'Working…';
+		Promise.resolve().then(run).then(function(text) {
+			output.textContent = text;
+		}).catch(function(err) {
+			output.textContent = err.message || String(err);
+		}).then(function() { button.disabled = false; });
+	};
+	return button;
+}
+
+function panelCtl(args) {
+	return callFileExec('/usr/bin/aether-ctl', args).then(function(r) {
+		var text = [r.stdout, r.stderr].filter(Boolean).join('\n').replace(/\x1b\[[0-9;]*m/g, '').trim();
+		return text || (r.code ? 'Command failed' : 'Done');
+	});
 }
 
 function getServiceStatus() {
@@ -895,7 +1007,7 @@ return view.extend({
 			var logSection = E('div', { 'class': 'cbi-section' }, [
 				E('h3', { 'style': 'margin-top:0' }, 'Live Logs'),
 				E('p', { 'style': 'margin:4px 0 10px 0;color:#666;font-size:13px' },
-					'Auto-updating Aether log output. Streaming in real-time.')
+					'Clear hides displayed entries until you reload this page. System logs are unchanged.')
 			]);
 
 			var logContent = E('pre', {
@@ -933,6 +1045,12 @@ return view.extend({
 				}
 			});
 
+			// Keep the polling position independent of the visible log.
+			function logLines(text) {
+				return text.split('\n').filter(function(line) { return line.trim() !== ''; });
+			}
+			var previousLogs = logLines(st.logs || '');
+
 			// Clear button
 			var clearBtn = E('input', {
 				'type': 'button',
@@ -961,59 +1079,20 @@ return view.extend({
 					var logs = (r && r.stdout) ? r.stdout : '';
 					if (!logs) return;
 
-					var currentText = logContent.textContent || '';
-					if (currentText === '(no logs)' || currentText === '') {
-						logContent.textContent = logs;
-						return;
+					// Match the longest overlap so repeated messages are counted.
+					var rows = logLines(logs);
+					var overlap = Math.min(previousLogs.length, rows.length);
+					for (; overlap > 0; overlap--) {
+						var offset = previousLogs.length - overlap;
+						var i = 0;
+						while (i < overlap && previousLogs[offset + i] === rows[i]) i++;
+						if (i === overlap) break;
 					}
-
-					/* Find lines that appeared AFTER the last line we already have.
-					   Take the last non-empty line of the current buffer and
-					   look for it in the new logread output.  Everything after
-					   that position is new.  If the last line is NOT found (log
-					   rotated or buffer exceeded), replace the entire buffer. */
-					var currentLines = currentText.split('\n');
-					var lastLine = '';
-					for (var i = currentLines.length - 1; i >= 0; i--) {
-						if (currentLines[i].trim() !== '') {
-							lastLine = currentLines[i];
-							break;
-						}
-					}
-
-					if (!lastLine) {
-						logContent.textContent = logs;
-						return;
-					}
-
-					var newLines = logs.split('\n');
-					var matchPos = -1;
-					for (var j = 0; j < newLines.length; j++) {
-						if (newLines[j] === lastLine) {
-							matchPos = j;
-						}
-					}
-
-					if (matchPos >= 0 && matchPos < newLines.length - 1) {
-						/* append everything after the matched line */
-						var tail = newLines.slice(matchPos + 1).join('\n');
-						if (tail.trim() !== '') {
-							if (logContent.textContent.slice(-1) !== '\n') {
-								logContent.textContent += '\n';
-							}
-							logContent.textContent += tail;
-							if (tail.slice(-1) !== '\n') {
-								logContent.textContent += '\n';
-							}
-						}
-					} else if (matchPos >= 0) {
-						/* last line matches and nothing after it — no new logs */
-						return;
-					} else {
-						/* last line not found — log rotated or buffer exceeded,
-						   replace entire content with fresh window */
-						logContent.textContent = logs;
-					}
+					previousLogs = rows;
+					if (overlap === rows.length) return;
+					var visible = overlap && logContent.textContent !== '(no logs)' ? logContent.textContent : '';
+					if (visible && visible.slice(-1) !== '\n') visible += '\n';
+					logContent.textContent = visible + rows.slice(overlap).join('\n') + '\n';
 
 					/* Trim to last 500 lines */
 					var allLines = logContent.textContent.split('\n');
@@ -1055,6 +1134,51 @@ return view.extend({
 				return callRCInit('aether', value === '1' ? 'enable' : 'disable');
 			};
 
+			if (supportsV24) {
+				// Use the existing controls as the only source of truth. No hidden
+				// route flag can override a later change to an individual option.
+				o = s.option(form.DummyValue, '_reverse_routes', 'Quick routes',
+					'Choose the first hop and WARP exit. WireGuard needs a MASQUE HTTP/2 hop because both carriers are TCP-only. A preset switches off the other carrier. Save & Apply to activate.');
+				o.depends('command_mode', 'generated');
+				o.renderWidget = function() {
+					var result = E('div', { role: 'status' });
+					var box = E('div', { style: 'display:flex;gap:6px;flex-wrap:wrap' });
+					function control(key) {
+						var entry = m.lookupOption(key, 'main');
+						return entry && entry[0].getUIElement('main');
+					}
+					function choose(first, wireguard) {
+						var helper = control('handshake_via'), upstream = control('upstream_proxy');
+						if ((helper && helper.getValue()) || (upstream && upstream.getValue())) {
+							result.textContent = 'Clear Handshake Via and Upstream Proxy first. No settings changed.';
+							return;
+						}
+						var values = { protocol: wireguard ? 'gool' : 'masque', http2_mode: '1',
+							tor_mode: first === 'Tor' ? 'reverse' : 'off',
+							psiphon_mode: first === 'Psiphon' ? 'reverse' : 'off' };
+						if (wireguard) values.gool_mode = 'modern';
+						var keys = Object.keys(values);
+						if (!keys.every(control)) {
+							result.textContent = 'Cannot find route controls. Reload the page.';
+							return;
+						}
+						keys.forEach(function(key) { control(key).setValue(values[key]); });
+						protocolOpt.onchange(null, 'main', values.protocol);
+						m.checkDepends();
+						keys.forEach(function(key) { control(key).triggerValidation(); });
+						result.textContent = 'Preset applied to the form. Review settings below, then Save & Apply.';
+					}
+					['Tor', 'Psiphon'].forEach(function(first) {
+						[false, true].forEach(function(wireguard) {
+							box.appendChild(E('button', {
+								type: 'button', 'class': 'cbi-button cbi-button-action',
+								click: function() { choose(first, wireguard); }
+							}, first + ' → MASQUE (H2)' + (wireguard ? ' → WARP (WireGuard)' : '')));
+						});
+					});
+					return E('div', {}, [box, result]);
+				};
+			}
 			o = s.option(form.ListValue, 'protocol', 'Protocol');
 			o.value('masque', 'MASQUE (recommended)');
 			o.value('wg', 'WireGuard');
@@ -1083,6 +1207,31 @@ return view.extend({
 					mode = uci.get('aether', section_id, 'gool_mode') || 'modern';
 				}
 				return aetherEffectiveProto(proto, mode, supportsV23);
+			}
+
+			function validateCarrier(section, value) {
+				var map = this.map;
+				function field(name, fallback) {
+					var opt = (map.lookupOption(name, section) || [])[0];
+					return opt && opt.formvalue(section) || fallback;
+				}
+				if (field('command_mode', 'generated') === 'manual')
+					return true;
+				if (supportsV25 && value === 'reverse' && field('handshake_via', ''))
+					return 'Clear Handshake Via before choosing reverse mode.';
+				return aetherCheckCarriers(this.option === 'tor_mode' ? value : field('tor_mode', 'off'),
+					this.option === 'psiphon_mode' ? value : field('psiphon_mode', 'off'), currentEffectiveProto(section));
+			}
+
+			function advancedValues(section, fields, carrier) {
+				fields.forEach(function(spec) {
+					var opt = carrier === 'tor_mode' ? section.taboption('tor_advanced', form.Value, spec[0], spec[1], spec[2] || '') :
+						section.option(form.Value, spec[0], spec[1], spec[2] || '');
+					opt.rmempty = true;
+					opt.retain = true;
+					if (carrier)
+						opt.depends(carrier, /^(tunnel|reverse|only)$/);
+				});
 			}
 
 			if (supportsV23) {
@@ -1122,8 +1271,8 @@ return view.extend({
 
 			if (supportsV16) {
 				o = s.option(form.Value, 'http_proxy', 'HTTP CONNECT Proxy',
-					'Optional HTTP CONNECT listener. Leave empty to disable it.');
-				o.datatype = 'or(ipaddrport,string)';
+					'WARP HTTP CONNECT listener. In only mode use Tor HTTP or Psiphon HTTP instead.');
+				o.datatype = 'ipaddrport(1)';
 				o.rmempty = true;
 			}
 
@@ -1639,96 +1788,413 @@ return view.extend({
 				o.depends('protocol', 'mim');
 
 				s = m.section(form.NamedSection, 'main', 'aether', 'Tor (Core v2)');
-				o = s.option(form.ListValue, 'tor_mode', 'Tor Mode');
+				var torSection = s;
+				['Dashboard', 'Connection', 'Bridges', 'Smart Connect', 'Advanced', 'Diagnostics'].forEach(function(name) {
+					torSection.tab('tor_' + name.toLowerCase().replace(' ', '_'), 'Tor ' + name);
+				});
+				var torStatus = E('div'), torBar = E('progress', { max: 100, style: 'width:100%' });
+				var torReport = E('pre'), torLog = E('pre', {style: 'max-height:22em;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere'});
+				var torFilter = E('select', {}, ['All', 'Warnings', 'Errors', 'Activity'].map(function(label) {
+					return E('option', {value: label}, label);
+				}));
+				var torPID, torLast = '', torBusy = false, torRows = [];
+				function drawTorLog() {
+					torLog.textContent = torRows.filter(function(line) {
+						var type = /\bERROR\b|failed:/i.test(line) ? 'Errors' : /\bWARN\b|warning/i.test(line) ? 'Warnings' : 'Activity';
+						return torFilter.value === 'All' || type === torFilter.value;
+					}).join('\n');
+				}
+				torFilter.onchange = drawTorLog;
+				function showTor(pid, logs, command) {
+					var snap = torSnapshot(logs, pid, Date.now());
+					if (pid !== torPID) { torReport.textContent = ''; torLast = ''; }
+					torPID = pid;
+					var active = Array.isArray(command) ? command.some(function(arg) { return /^--tor(?:-reverse|-only)?$/.test(arg); }) : st.torMode !== 'off';
+					torStatus.textContent = pid && !active ? 'Disabled' : snap.state + (snap.pct == null ? '' : ' · ' + snap.pct + '%');
+					torBar.hidden = !active || snap.pct == null;
+					torBar.value = snap.pct || 0;
+					var start = torLast ? snap.lines.lastIndexOf(torLast) + 1 : 0;
+					torRows = snap.lines.slice(start).slice(-60);
+					drawTorLog();
+				}
+				showTor(st.pid, st.logs, st.command);
+				var torTimer = setInterval(function() {
+					if (!el.isConnected) { clearInterval(torTimer); return; }
+					if (torBusy || document.hidden || (!torStatus.offsetWidth && !torFilter.offsetWidth)) return;
+					torBusy = true;
+					Promise.all([callServiceList('aether'), callFileExec('logread', ['-e', 'aether', '-l', '250'])]).then(function(res) {
+						var instances = (res[0].aether || {}).instances || {};
+						var inst = instances.core || instances.instance1 || {};
+						showTor(inst.running && inst.pid, res[1].stdout, inst.command);
+					}).catch(function() { torStatus.textContent = 'Status unavailable'; torBar.hidden = true; }).then(function() { torBusy = false; });
+				}, 5000);
+				window.addEventListener('beforeunload', function() { clearInterval(torTimer); });
+				function torRun(label, output, commands, confirmText) {
+					return panelAction(label, output, function() {
+						var pid = torPID;
+						return commands.reduce(function(task, entry) {
+							return task.then(function(rows) {
+								if (pid !== torPID) throw new Error('Aether restarted. Repeat the check.');
+								return callFileExec('/usr/bin/aether-ctl', entry.slice(1)).then(function(r) {
+									var output = [r.stdout, r.stderr].filter(Boolean).join(' ').replace(/\x1b\[[0-9;]*m/g, '').trim();
+									return r.code ? 'Failed: ' + (output || r.code) : torCountry(output);
+								}).catch(function(err) {
+									return 'Unavailable: ' + err.message;
+								}).then(function(text) {
+									rows.push(entry[0] + ' · ' + text);
+									output.textContent = rows.join('\n');
+									return rows;
+								});
+							});
+						}, Promise.resolve([])).then(function(rows) { return pid === torPID ? rows.join('\n') : 'Process changed'; });
+					}, confirmText);
+				}
+				var exitChecks = [['Tor Project', 'check-tor'], ['Cloudflare exit', 'tor-probe', 'exit']];
+				o = s.taboption('tor_dashboard', form.DummyValue, '_tor_live', 'Bootstrap',
+					'Uses recent logs for this process. Exit checks may use different circuits. Times include HTTPS.');
+				o.renderWidget = function() {
+					return E('div', {}, [torStatus, torBar, torRun('Verify Tor exit', torReport, exitChecks),
+						torRun('Compare direct IP', torReport, exitChecks.concat([['Router route', 'tor-probe', 'direct']]),
+							'Contact Cloudflare outside the Tor proxy? This can disclose your network IP. Router routing rules still apply.'), torReport]);
+				};
+				o = s.taboption('tor_diagnostics', form.DummyValue, '_tor_tests', 'Network checks',
+					'HTTPS uses remote SOCKS resolution. IPv6 tests exit reachability only. These tests cannot certify LAN leak protection.');
+				o.renderWidget = function() {
+					var result = E('pre', {style: 'white-space:pre-wrap'}), url = E('input', {type: 'url', placeholder: 'https://example.org/'});
+					return E('div', {}, [torRun('Run all Tor checks', result, exitChecks.concat([
+						['SOCKS5', 'tor-probe', 'socks'], ['Remote DNS', 'tor-probe', 'dns'], ['IPv6 exit', 'tor-probe', 'ipv6'], ['Local paths', 'tor-inspect'], ['Transport', 'tor-companion']
+					])), torRun('Compare IPv6 routes', result, [['Tor IPv6 exit', 'tor-probe', 'ipv6'], ['Direct router IPv6', 'tor-probe', 'direct6']],
+						'Make a direct IPv6 request to Cloudflare? This may disclose the router IPv6 address and cannot rule out leaks on other devices.'),
+						torRun('Speed · 256 KiB', result, [['Download', 'tor-probe', 'speed']]), E('br'), url,
+						panelAction('Test URL via Tor', result, function() { return panelCtl(['tor-probe', 'url', url.value.trim()]); }), result]);
+				};
+				o = s.taboption('tor_diagnostics', form.DummyValue, '_tor_events', 'Tor log', 'Review before sharing. Clearing only affects this view.');
+				o.renderWidget = function() {
+					return E('div', {}, [torFilter, E('button', {type: 'button', 'class': 'cbi-button', click: function() {
+						if (navigator.clipboard) navigator.clipboard.writeText(torLog.textContent).catch(function() { window.prompt('Copy log', torLog.textContent); });
+						else window.prompt('Copy log', torLog.textContent);
+					}}, 'Copy log'), E('button', {type: 'button', 'class': 'cbi-button', click: function() {
+						torLast = torRows[torRows.length - 1] || torLast; torRows = []; drawTorLog();
+					}}, 'Clear view'), torLog]);
+				};
+				if (supportsV24) {
+					o = s.taboption('tor_bridges', form.Flag, 'tor_manual', 'Use saved bridge lines',
+						'Overrides the external file when enabled. Pluggable transports may dial outside WARP. Saved lines are visible to administrators in UCI and backups.');
+					o.default = '0';
+					o.retain = true;
+					o.depends('tor_mode', /^(tunnel|reverse|only)$/);
+					o = s.taboption('tor_bridges', form.TextValue, 'tor_lines', 'Bridge lines',
+						'One per line. Duplicate lines and comments are removed on save. Keep sensitive bridges in an external private file instead.');
+					o.rows = 5;
+					o.rmempty = false;
+					o.retain = true;
+					o.depends({tor_manual: '1', tor_mode: /^(tunnel|reverse|only)$/});
+					o.cfgvalue = function(id) { return [].concat(uci.get('aether', id, this.option) || []).join('\n'); };
+					o.write = function(id, value) { return uci.set('aether', id, this.option, torLines(value)); };
+					o.validate = function(id, value) {
+						try {
+							var lines = torLines(value), opt = m.lookupOption('tor_kind', id);
+							var kind = opt && opt[0].formvalue(id) || 'all';
+							return lines.some(function(line) {
+								return kind === 'all' || (kind === 'vanilla' ? line.split(' ')[0].includes(':') : line.startsWith(kind + ' '));
+							}) || 'Enter a matching bridge or disable saved lines.';
+						} catch (err) { return err.message; }
+					};
+					['tor_kind', 'tor_priority'].forEach(function(key) {
+						var filter = key === 'tor_kind';
+						var opt = torSection.taboption('tor_bridges', form.ListValue, key, filter ? 'Use transport' : 'List first',
+							filter ? 'Filters the saved lines. Requires a compatible binary for non-plain bridges.' : 'Reorders the file. Arti controls actual dialing order.');
+						opt.value(filter ? 'all' : 'none', filter ? 'All saved types' : 'As entered');
+						['vanilla', 'obfs4', 'webtunnel', 'snowflake', 'meek_lite'].forEach(function(t) { opt.value(t, t); });
+						opt.depends({tor_manual: '1', tor_mode: /^(tunnel|reverse|only)$/});
+						opt.retain = true;
+					});
+					[['direct', 'Direct probe', 75], ['bridge', 'Automatic bridge attempt', 360], ['stall', 'Stalled attempt', 75]].forEach(function(item) {
+						var opt = torSection.taboption('tor_smart_connect', form.Value, 'tor_' + item[0] + '_secs', item[1] + ' (seconds)',
+							'Only applies when the core uses this fallback stage.');
+						opt.datatype = 'range(10,1800)';
+						opt.placeholder = String(item[2]);
+					});
+					o = s.taboption('tor_smart_connect', form.DummyValue, '_tor_memory', 'Automatic fallback',
+						'The core remembers successful transport types during automatic attempts. Manual lists bypass automatic discovery. Tor inside WARP may require forcing bridges.');
+					o.renderWidget = function() {
+						var report = E('pre');
+						return E('div', {}, [torRun('Inspect memory, paths and transports', report, [['Tor', 'tor-inspect']]),
+							torRun('Forget preference', report, [['Tor', 'tor-forget']], 'Forget the preferred automatic transport while stopped?'), report]);
+					};
+					o = s.taboption('tor_advanced', form.DummyValue, '_tor_maint', 'Maintenance',
+						'Stop Aether before changes. Only the bundled Lyrebird for this exact release can be installed.');
+					o.renderWidget = function() {
+						var result = E('pre');
+						return E('div', {}, [torRun('Verify Lyrebird', result, [['Lyrebird', 'tor-companion']]),
+							torRun('Install matching Lyrebird', result, [['Lyrebird', 'tor-repair']], 'Replace the managed Lyrebird binary from the verified Aether archive?'),
+							torRun('Clear directory cache', result, [['Tor', 'tor-cache']], 'Clear the default Arti directory database while stopped? State and keys are retained.'), result]);
+					};
+				}
+				o = s.taboption('tor_connection', form.ListValue, 'tor_mode', 'Tor Mode');
+				o.validate = validateCarrier;
 				o.value('off', 'Off');
 				o.value('tunnel', 'Tor through WARP');
 				o.value('reverse', supportsV23 ? 'WARP through Tor (MASQUE or modern gool)' : 'WARP through Tor (MASQUE only)');
 				o.value('only', 'Tor only (no WARP tunnel)');
 				o.default = 'off';
 
-				o = s.option(form.Value, 'tor_bind', 'Tor SOCKS5 Listen Address');
+				o = s.taboption('tor_connection', form.Value, 'tor_bind', 'Tor SOCKS5 Listen Address');
+				o.retain = true;
 				o.default = '127.0.0.1:1820';
-				o.datatype = 'ipaddrport';
+				o.datatype = 'ipaddrport(1)';
 				o.depends('tor_mode', 'tunnel');
 				o.depends('tor_mode', 'reverse');
 
-				o = s.option(form.Value, 'tor_dir', 'Tor State Directory');
+				if (supportsV24)
+					advancedValues(s, [
+						['tor_pt', 'Tor transport binary', 'Trusted [name=]/absolute/path. Runs with service privileges.'],
+						['tor_pt_dir', 'Tor transport search directory', 'Use a trusted directory only.']
+					], 'tor_mode');
+
+				o = s.taboption('tor_advanced', form.Value, 'tor_dir', 'Tor State Directory');
 				o.rmempty = true;
+				o.retain = true;
 				o.depends('tor_mode', /^(tunnel|reverse|only)$/);
 
-				o = s.option(form.ListValue, 'tor_bridges', 'Tor Bridge Policy');
+				o = s.taboption('tor_bridges', form.ListValue, 'tor_bridges', 'Tor Bridge Policy', 'Off disables all bridge files and saved lines. Auto uses any active manual list first.');
 				o.value('auto', 'Automatic fallback');
 				o.value('on', 'Use bridges immediately');
 				o.value('off', 'Never use bridges');
 				o.default = 'auto';
+				o.retain = true;
 				o.depends('tor_mode', /^(tunnel|reverse|only)$/);
 
 				if (supportsV21) {
-					o = s.option(form.ListValue, 'tor_relays', 'Onionoo Relays as Bridges',
+					o = s.taboption('tor_advanced', form.ListValue, 'tor_relays', 'Onionoo Relays as Bridges',
 						'Core v2.1 fetches bridgedb through the WARP tunnel when Tor rides inside it. Onionoo lists thousands of running relays as a second pool.');
 					o.value('auto', 'Automatic (alongside bridgedb)');
 					o.value('only', 'Onionoo relays only');
 					o.value('off', 'Do not use onionoo relays');
 					o.default = 'auto';
+					o.retain = true;
 					o.depends('tor_mode', /^(tunnel|reverse|only)$/);
 
-					o = s.option(form.ListValue, 'tor_relay_ports', 'Relay Ports');
+					o = s.taboption('tor_advanced', form.ListValue, 'tor_relay_ports', 'Relay Ports');
 					o.value('web', '80 and 443 only (default)');
 					o.value('any', 'Any port except Tor defaults');
 					o.default = 'web';
+					o.retain = true;
 					o.depends('tor_mode', /^(tunnel|reverse|only)$/);
 
-					o = s.option(form.Value, 'tor_bridge_file', 'Bridge File',
+					o = s.taboption('tor_bridges', form.Value, 'tor_bridge_file', 'Bridge File',
 						'Absolute path to torrc-style bridge lines. Leave empty to skip.');
 					o.rmempty = true;
+					o.retain = true;
 					o.depends('tor_mode', /^(tunnel|reverse|only)$/);
 
-					o = s.option(form.Value, 'tor_http', 'Tor HTTP CONNECT',
+					o = s.taboption('tor_connection', form.Value, 'tor_http', 'Tor HTTP CONNECT',
 						'Optional ip:port for an HTTP CONNECT listener on the Tor exit. Leave empty to disable.');
-					o.datatype = 'ipaddrport';
+					o.datatype = 'ipaddrport(1)';
 					o.rmempty = true;
+					o.retain = true;
 					o.depends('tor_mode', /^(tunnel|reverse|only)$/);
 				}
 			}
 
 			if (supportsV21) {
 				s = m.section(form.NamedSection, 'main', 'aether', 'Psiphon (Core v2.1)');
-				o = s.option(form.ListValue, 'psiphon_mode', 'Psiphon Mode',
+				s.tab('dashboard', 'Dashboard');
+				s.tab('connection', 'Connection');
+				s.tab('cdn', 'CDN');
+				s.tab('advanced', 'Advanced');
+				s.tab('diagnostics', 'Diagnostics');
+
+				var psiInfo = E('div'), psiLogs = E('pre', { style: 'white-space:pre-wrap;overflow-wrap:anywhere;max-height:24em;overflow:auto' });
+				var psiExit = E('pre'), psiLastPid, psiPending = false, lastReady = '';
+				var initial = psiSnapshot(st.logs, st.pid, Date.now());
+				function renderPsi(pid, logs) {
+					var info = psiSnapshot(logs, pid, Date.now());
+					if (pid !== psiLastPid || (lastReady && info.state.indexOf('Ready') !== 0)) psiExit.textContent = '';
+					lastReady = info.state.indexOf('Ready') === 0;
+					psiLastPid = pid;
+					psiInfo.textContent = (pid && st.psiphonMode === 'off' && !(st.command || []).some(function(a) { return /^--psiphon(-only|-reverse)?$/.test(a); }) ? 'Disabled' : info.state) + ' · Available regions: ' + (info.regions.join(', ') || 'not reported');
+					psiLogs.textContent = info.logs || 'No Psiphon messages for this process.';
+				}
+				function refreshPsi() {
+					if (psiPending || document.hidden || (!psiInfo.offsetWidth && !psiLogs.offsetWidth)) return;
+					psiPending = true;
+					Promise.all([callServiceList('aether'), callFileExec('logread', ['-e', 'aether', '-l', '250'])]).then(function(res) {
+						var instances = (res[0].aether || {}).instances || {};
+						var inst = instances.core || instances.instance1 || {};
+						renderPsi(inst.running && inst.pid, res[1].stdout || '');
+					}).catch(function() { psiExit.textContent = ''; psiInfo.textContent = 'Status unavailable'; }).then(function() { psiPending = false; });
+				}
+				renderPsi(st.pid, st.logs);
+				var psiTimer = setInterval(function() {
+					if (!el.isConnected) { clearInterval(psiTimer); return; }
+					refreshPsi();
+				}, 5000);
+				window.addEventListener('beforeunload', function() { clearInterval(psiTimer); });
+				o = s.taboption('dashboard', form.DummyValue, '_psi_status', 'Live status');
+				o.renderWidget = function() {
+					return E('div', {}, [psiInfo, panelAction('Check exit IP, country and latency', psiExit, function() {
+						var pid = psiLastPid;
+						return panelCtl(['check-psiphon']).then(function(text) {
+							return pid === psiLastPid ? text : 'Process changed. Check again.';
+						});
+					}), psiExit]);
+				};
+				o = s.taboption('diagnostics', form.DummyValue, '_psi_logs', 'Current process');
+				o.renderWidget = function() { return psiLogs; };
+
+				o = s.taboption('connection', form.ListValue, 'psiphon_mode', 'Psiphon Mode',
 					'Needs the psiphon-tunnel-core binary in /usr/bin/pt (installed from the core archive). Reverse forces MASQUE HTTP/2.');
+				o.validate = validateCarrier;
 				o.value('off', 'Off');
 				o.value('tunnel', 'Psiphon through WARP');
 				o.value('reverse', supportsV23 ? 'WARP through Psiphon (MASQUE or modern gool)' : 'WARP through Psiphon (MASQUE only)');
 				o.value('only', 'Psiphon only (no WARP tunnel)');
 				o.default = 'off';
 
-				o = s.option(form.Value, 'psiphon_bind', 'Psiphon SOCKS5 Listen Address');
+				o = s.taboption('connection', form.Value, 'psiphon_bind', 'Psiphon SOCKS5 Listen Address');
+				o.retain = true;
 				o.default = '127.0.0.1:1821';
-				o.datatype = 'ipaddrport';
+				o.datatype = 'ipaddrport(1)';
 				o.depends('psiphon_mode', 'tunnel');
 				o.depends('psiphon_mode', 'reverse');
 
-				o = s.option(form.Value, 'psiphon_http', 'Psiphon HTTP CONNECT',
+				o = s.taboption('connection', form.Value, 'psiphon_http', 'Psiphon HTTP CONNECT',
 					'Optional ip:port for an HTTP CONNECT listener on the Psiphon exit.');
-				o.datatype = 'ipaddrport';
+				o.datatype = 'ipaddrport(1)';
 				o.rmempty = true;
+				o.retain = true;
 				o.depends('psiphon_mode', /^(tunnel|reverse|only)$/);
 
-				o = s.option(form.ListValue, 'psiphon_front', 'Psiphon Fronting');
+				o = s.taboption('cdn', form.ListValue, 'psiphon_front', 'Psiphon Fronting');
 				o.value('auto', 'Auto (let Psiphon pick)');
 				o.value('cdn', 'CDN meek fronting only');
 				o.value('direct', 'Direct, no fronting');
 				o.default = 'auto';
+				o.retain = true;
 				o.depends('psiphon_mode', /^(tunnel|reverse|only)$/);
 
-				o = s.option(form.Value, 'psiphon_region', 'Psiphon Exit Country',
+				o = s.taboption('connection', form.Value, 'psiphon_region', 'Psiphon Exit Country',
 					'Two-letter code such as DE. Leave empty for any exit.');
+				o.value('', 'Automatic');
+				Array.from(new Set(initial.regions.concat(['DE', 'NL', 'GB', 'US', 'CA', 'FR', 'JP', 'SG']))).forEach(function(cc) {
+					o.value(cc, cc + (initial.regions.indexOf(cc) >= 0 ? ' · available' : ''));
+				});
+				o.validate = function(id, value) { return !value || /^[A-Za-z]{2}$/.test(value) || 'Use a two-letter country code.'; };
 				o.rmempty = true;
+				o.retain = true;
 				o.depends('psiphon_mode', /^(tunnel|reverse|only)$/);
 
-				o = s.option(form.Value, 'psiphon_dir', 'Psiphon State Directory');
+				if (supportsV24) {
+					function psiField(tab, type, key, label, hint) {
+						var opt = s.taboption(tab, type, key, label, hint || '');
+						opt.retain = true;
+						opt.depends('psiphon_mode', /^(tunnel|reverse|only)$/);
+						return opt;
+					}
+					o = psiField('connection', form.ListValue, 'psiphon_transport', 'Transport', 'Manual protocol selection disables dynamic tactics.');
+					o.value('auto', 'Automatic');
+					o.value('tls', 'TLS / HTTPS');
+					o.value('quic', 'QUIC');
+					o.value('ssh', 'SSH / OSSH');
+					o.default = 'auto';
+					o.validate = function(id, value) {
+						function field(key) { var opt = m.lookupOption(key, id); return opt && opt[0].formvalue(id); }
+						return psiTransportError(value, field('psiphon_mode'), field('psiphon_front'), field('upstream_proxy'));
+					};
+					o = psiField('advanced', form.Flag, 'psiphon_fast', 'Fast connect', 'Use 16 workers instead of 10. Increases CPU and memory use.');
+					o.default = '0';
+					o = psiField('advanced', form.Value, 'psiphon_dns', 'Preferred bootstrap DNS',
+						'Optional comma-separated IPv4 addresses for Psiphon connection setup. Does not change router or client DNS. Managed overrides disable tactics.');
+					o.value('', 'Automatic');
+					o.value('1.1.1.1,1.0.0.1', 'Cloudflare');
+					o.value('8.8.8.8,8.8.4.4', 'Google');
+					o.value('9.9.9.9,149.112.112.112', 'Quad9');
+					o.validate = function(id, value) {
+						return !value || (value.split(',').length <= 6 && value.split(',').every(function(ip) {
+							return !!validation.parseIPv4(ip);
+						})) || 'Enter up to six IPv4 addresses separated by commas.';
+					};
+					o = psiField('advanced', form.Value, 'psiphon_config', 'Custom JSON file',
+						'Incompatible with managed transport, Fast connect and preferred DNS. These overrides also conflict with a regional Handshake Via.');
+					o.validate = function(id, value) {
+						function field(key) { var opt = m.lookupOption(key, id); return opt && opt[0].formvalue(id) || ''; }
+						var managed = /^(tls|ssh|quic)$/.test(field('psiphon_transport')) || field('psiphon_fast') === '1' || field('psiphon_dns');
+						if (managed && (value || (supportsV25 && /^[A-Za-z]{2}$/.test(field('handshake_via')))))
+							return 'Clear custom JSON and regional Handshake Via before using managed overrides.';
+						return true;
+					};
+					psiField('advanced', form.Value, 'psiphon_bin', 'Psiphon executable', 'Trusted absolute path only. Runs with service privileges.');
+					psiField('advanced', form.Value, 'psiphon_server_entries', 'Server entries file');
+					var edges = psiField('cdn', form.Value, 'psiphon_cdn_ips', 'CDN edge IPs');
+					var names = psiField('cdn', form.Value, 'psiphon_cdn_sni', 'CDN server names');
+					psiField('cdn', form.Value, 'psiphon_cdn_sets', 'Built-in CDN sets', 'Comma-separated names. Empty uses core defaults.');
+					o = psiField('cdn', form.Flag, 'psiphon_precheck', 'Pre-check before CDN startup',
+						'Direct TLS checks use the first SNI and up to four configured IPv4 edges. Adds up to three seconds. Failed edges are retained.');
+					o.default = '0';
+					o = psiField('cdn', form.DummyValue, '_psi_edges', 'Check configured edges', 'Tests TLS only, outside the proxy. No IPs are removed.');
+					o.renderWidget = function() {
+						var result = E('pre');
+						return E('div', {}, [panelAction('Test edge IPs', result, function() {
+							var host = (names.formvalue('main') || '').trim().split(/[\s,;]+/)[0];
+							var list = (edges.formvalue('main') || '').trim().split(/[\s,;]+/);
+							if (!host || !list[0] || list.length > 16) return 'Enter SNI and 1–16 public IPv4 addresses.';
+							return list.reduce(function(chain, ip) {
+								return chain.then(function(rows) {
+									return panelCtl(['psi-edge', host, ip]).then(function(row) {
+										rows.push(row);
+										result.textContent = rows.join('\n');
+										return rows;
+									});
+								});
+							}, Promise.resolve([])).then(function(rows) { return rows.join('\n'); });
+						}), result]);
+					};
+					o = s.taboption('diagnostics', form.DummyValue, '_psi_maintenance', 'Bundled Psiphon',
+						'Updates match the installed Aether release. Stop Aether before maintenance. Custom binaries are excluded.');
+					o.renderWidget = function() {
+						var result = E('pre', { style: 'white-space:pre-wrap;overflow-wrap:anywhere' });
+						return E('div', {}, [
+							panelAction('Verify version', result, function() { return panelCtl(['psi-check']); }),
+							panelAction('Install matching version', result, function() { return panelCtl(['psi-repair']); },
+								'Download the official archive and replace only the managed Psiphon executable?'),
+							panelAction('Clear server cache', result, function() { return panelCtl(['psi-cache']); },
+								'Delete the default Psiphon server database and cached downloads? The next connection may take longer.'),
+							result
+						]);
+					};
+				}
+
+				o = s.taboption('advanced', form.Value, 'psiphon_dir', 'Psiphon State Directory');
 				o.rmempty = true;
+				o.retain = true;
 				o.depends('psiphon_mode', /^(tunnel|reverse|only)$/);
 			}
+			if (supportsV24) {
+				s = m.section(form.NamedSection, 'main', 'aether', 'Advanced core settings',
+					'Optional overrides for generated commands. Leave empty to keep core defaults.');
+				advancedValues(s, [
+					['dns', 'Tunnel DNS servers', 'Comma-separated IP addresses.'],
+					['mark', 'Outbound socket mark (SO_MARK)'],
+					['routes', 'Routing rules file', 'Path to a file with [block] and [direct] sections.'],
+					['route_block', 'Block destinations'],
+					['route_direct', 'Direct destinations', 'Matching traffic bypasses the tunnel.'],
+					['wg_config', 'WireGuard identity file', 'Use a private path separate from the MASQUE identity.'],
+					['masque_config', 'MASQUE identity file']
+				]);
+				o = s.option(form.Flag, 'wiw_scan', 'Scan both classic gool hops', 'Overrides saved hop addresses.');
+				o.depends({ protocol: 'gool', gool_mode: 'classic' });
+				o.retain = true;
+				o = s.option(form.Flag, 'mim_scan', 'Scan MIM outer hop', 'Overrides saved MIM addresses.');
+				o.depends('protocol', 'mim');
+				o.retain = true;
+				if (supportsV25) {
+					o = s.option(form.Flag, 'insecure', 'Skip certificate root checks (unsafe)',
+						'Diagnostic use only. Allows interception, including Zero Trust sign-in. Disable after testing.');
+					o.default = '0';
+				}
+			}
+
 			s = m.section(form.NamedSection, 'main', 'aether', 'Custom Command',
 				'Take full control of the core command line. Generated mode shows the running command read-only; switch to Manual to type your own arguments (space-separated, no quotes). Manual commands still launch through aether-run, so Zero Trust secrets stay out of process listings. Applies on restart.');
 
@@ -1777,12 +2243,15 @@ return view.extend({
 							return;
 						}
 
-						if (st.localhost_proxy === '1') {
+						if (st.localhost_proxy === '1' && !st.route_risk) {
 							pwSection.appendChild(E('div', { 'class': 'alert-message warning' },
 								'Passwall2 is proxying router-local traffic (localhost_proxy=1). This competes with Aether for local connections and can route Aether\'s own probes through Passwall2. Disable it unless you deliberately chain the two proxies.'));
 						}
 
+						if (st.route_risk)
+							pwSection.appendChild(E('div', { 'class': 'alert-message warning' }, st.route_risk));
 						var tbl = E('table', { 'class': 'table' });
+						pwRow(tbl, 'Global node', st.selected_node || 'None');
 						pwRow(tbl, 'Global Enabled', st.passwall2_enabled === '1' ? 'Yes' : 'No');
 						pwRow(tbl, 'Localhost Proxy', st.localhost_proxy === '1' ? 'Enabled' : 'Disabled');
 						pwRow(tbl, 'Client Proxy', st.client_proxy === '1' ? 'Enabled' : 'Disabled');
@@ -1801,7 +2270,7 @@ return view.extend({
 						}
 						pwSection.appendChild(tbl);
 
-						if (found === 0 && conflicts > 0) {
+						if (conflicts > 0) {
 							/* Never offer to create a second node — instruct instead. */
 							var firstName = String(st.conflict_names || '').trim().split(/\s+/)[0] || '';
 							pwSection.appendChild(E('div', { 'class': 'alert-message warning' }, [
@@ -1815,7 +2284,6 @@ return view.extend({
 								E('br'),
 								'2. Delete that node, apply, and reload this page \u2014 the Create button will appear.'
 							]));
-							return;
 						}
 
 						var btnRow = E('div', {
@@ -1840,7 +2308,7 @@ return view.extend({
 							}, 'Sets localhost_proxy=0 in /etc/config/passwall2 and restarts Passwall2 if it is enabled.'));
 						}
 
-						if (found === 0 && conflicts === 0) {
+						if (found === 0 && conflicts === 0 && !st.route_risk) {
 							var addBtn = E('input', {
 								'type': 'button',
 								'class': 'cbi-button cbi-button-apply',

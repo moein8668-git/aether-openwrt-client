@@ -36,6 +36,12 @@ t_eq() { # t_eq <desc> <expected> <cmd...>
 	if [ "$got" = "$exp" ]; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); echo "FAIL (expected '$exp', got '$got'): $desc"; fi
 }
 
+t_eq "tor only default" 127.0.0.1:1819 manual_primary_listener "--tor-only"
+t_eq "psiphon only custom" 127.0.0.1:5555 manual_primary_listener "--psiphon-only --bind 127.0.0.1:5555"
+t_eq "IPv6 wildcard" '[::1]:1819' local_proxy_address '[::]:1819'
+t_eq "IPv4 wildcard" 127.0.0.1:1819 local_proxy_address 0.0.0.0:1819
+t_eq "non-wildcard unchanged" 10.0.0.0:1819 local_proxy_address 10.0.0.0:1819
+
 # --- version gates -----------------------------------------------------
 t_no "v2.2.9 !v23" core_supports_v23 2.2.9
 t_ok "v2.3.0 v23" core_supports_v23 2.3.0

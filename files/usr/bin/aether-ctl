@@ -226,18 +226,43 @@ offer_restart() {
 	esac
 }
 
+# Show only a fixed hint, never a raw relay, resolver, or bridge address.
+startup_hint() {
+	local pid
+	pid="$(service_pid)"
+	case "$pid" in ''|*[!0-9]*) return 0 ;; esac
+	logread -e aether 2>/dev/null | awk -v pid="$pid" '
+		index($0, "aether-run[" pid "]:") || index($0, "aether[" pid "]:") {
+			line = tolower($0)
+			if (line ~ /network (is )?unreachable|networkunreachable/) {
+				hint = "Network unreachable reported. Check WAN routes and router output rules."
+				if (line ~ /dial udp|resolveip/)
+					hint = "DNS or UDP route unreachable. Check WAN, resolver reachability and output rules."
+			}
+			if (line ~ /tunnel validated|gool ready:|masque exit:/) hint = ""
+		}
+		END { if (hint) print hint }
+	'
+}
+
 do_status() {
+	local state hint
 	echo ""
 	echo "=== Aether Status ==="
 	if is_running; then
 		log_key "State" "running"
 		log_key "PID" "$(service_pid)"
-		case "$(tunnel_state)" in
+		state="$(tunnel_state)"
+		case "$state" in
 			ready) log_key "Tunnel" "ready (core report; use check-ip to verify traffic)" ;;
 			registering) log_key "Tunnel" "registering" ;;
 			unknown) log_key "Tunnel" "unknown" ;;
 			starting) log_key "Tunnel" "starting (scanning/validating; SOCKS5 queues clients until ready)" ;;
 		esac
+		if [ "$state" != ready ]; then
+			hint="$(startup_hint)"
+			[ -z "$hint" ] || log_key "Last network error" "$hint"
+		fi
 	else
 		log_key "State" "stopped"
 	fi
@@ -645,7 +670,7 @@ do_test() {
 		[ -z "$socks" ] && socks=$(manual_opt "$custom" --socks)
 	fi
 	[ -z "$socks" ] && socks=$(uci_get socks_listen)
-	socks=$(echo "$socks" | sed 's/0\.0\.0\.0/127.0.0.1/')
+	socks=$(local_proxy_address "$socks")
 	[ -z "$socks" ] && socks="127.0.0.1:1819"
 
 	# Check curl is installed
@@ -667,7 +692,7 @@ do_test() {
 	# Use --socks5-hostname for DNS resolution through proxy
 	# curl -w gives us %{time_total} in seconds (float) for precise timing
 	local result http_code time_ms
-	result=$(curl -s -o /dev/null \
+	result=$(curl -q --noproxy '' -s -o /dev/null \
 		-w "%{http_code} %{time_total}" \
 		--socks5-hostname "$socks" \
 		--connect-timeout 10 --max-time 15 \
@@ -688,7 +713,7 @@ do_test() {
 		log_info "OK ${http_code} ${time_ms}ms"
 	else
 		# Try http as fallback
-		result=$(curl -s -o /dev/null \
+		result=$(curl -q --noproxy '' -s -o /dev/null \
 			-w "%{http_code} %{time_total}" \
 			--socks5-hostname "$socks" \
 			--connect-timeout 10 --max-time 15 \
@@ -724,7 +749,7 @@ do_check_ip() {
 		[ -z "$socks" ] && socks=$(manual_opt "$custom" --socks)
 	fi
 	[ -z "$socks" ] && socks=$(uci_get socks_listen)
-	socks=$(echo "$socks" | sed 's/0\.0\.0\.0/127.0.0.1/')
+	socks=$(local_proxy_address "$socks")
 	[ -z "$socks" ] && socks="127.0.0.1:1819"
 
 	# Check curl is installed
@@ -746,7 +771,7 @@ do_check_ip() {
 	local raw exit_code meta body http_code time_s time_ms ip country
 
 	# Provider 1: ifconfig.co/json (Cloudflare-hosted, full country name)
-	raw=$(curl -s \
+	raw=$(curl -q --noproxy '' -s \
 		-w "\n%{http_code} %{time_total}" \
 		--socks5-hostname "$socks" \
 		--connect-timeout 8 --max-time 12 \
@@ -781,7 +806,7 @@ do_check_ip() {
 	fi
 
 	# Provider 2: ipwho.is (fallback)
-	raw=$(curl -s \
+	raw=$(curl -q --noproxy '' -s \
 		-w "\n%{http_code} %{time_total}" \
 		--socks5-hostname "$socks" \
 		--connect-timeout 8 --max-time 12 \
@@ -817,7 +842,7 @@ do_check_ip() {
 	fi
 
 	# Provider 3: cloudflare.com/cdn-cgi/trace (native Cloudflare edge)
-	raw=$(curl -s \
+	raw=$(curl -q --noproxy '' -s \
 		-w "\n%{http_code} %{time_total}" \
 		--socks5-hostname "$socks" \
 		--connect-timeout 8 --max-time 12 \
@@ -851,11 +876,10 @@ do_check_ip() {
 	return 1
 }
 
-do_check_tor() {
+tor_listener() {
 	# Tor exit check via the Tor SOCKS listener (default 127.0.0.1:1820).
 	# In tor-only mode the main SOCKS listener itself is Tor.
 	local tor_mode socks installed_version mode custom
-	local raw exit_code meta body http_code time_s time_ms ip istor
 	installed_version="$(core_version)"
 	if [ -z "$installed_version" ] || ! core_supports_v20 "$installed_version"; then
 		log_err "Tor requires Aether core v2.0.0 or newer (installed: ${installed_version:-unknown})"
@@ -869,7 +893,7 @@ do_check_tor() {
 			return 1
 		fi
 		case " $custom " in
-			*" --tor-only "*) socks=$(manual_opt "$custom" --bind) ;;
+			*" --tor-only "*) socks=$(manual_primary_listener "$custom") ;;
 			*) socks=$(manual_opt "$custom" --tor-bind) ;;
 		esac
 	else
@@ -882,14 +906,21 @@ do_check_tor() {
 		esac
 		if [ "$tor_mode" = "only" ]; then
 			socks=$(uci_get socks_listen)
+			socks="${socks:-127.0.0.1:1819}"
 		else
 			socks=$(uci_get tor_bind)
 		fi
 	fi
 	# Always use 127.0.0.1 for local test even if UCI has 0.0.0.0
-	socks=$(echo "$socks" | sed 's/0\.0\.0\.0/127.0.0.1/')
+	socks=$(local_proxy_address "$socks")
 	[ -z "$socks" ] && socks="127.0.0.1:1820"
 
+	printf '%s\n' "$socks"
+}
+
+do_check_tor() {
+	local socks raw exit_code meta body http_code time_s time_ms ip istor
+	socks=$(tor_listener) || return 1
 	if ! command -v curl >/dev/null 2>&1; then
 		log_err "curl not found. Install curl using your package manager."
 		return 1
@@ -899,7 +930,7 @@ do_check_tor() {
 
 	# Bounded well under the uhttpd ubus RPC timeout so the LuCI button
 	# reports FAILED instead of a transport Error on slow circuits.
-	raw=$(curl -s \
+	raw=$(curl -q -s --noproxy '' \
 		-w "\n%{http_code} %{time_total}" \
 		--socks5-hostname "$socks" \
 		--connect-timeout 8 --max-time 22 \
@@ -952,7 +983,7 @@ do_check_psiphon() {
 			return 1
 		fi
 		case " $custom " in
-			*" --psiphon-only "*) socks=$(manual_opt "$custom" --bind) ;;
+			*" --psiphon-only "*) socks=$(manual_primary_listener "$custom") ;;
 			*) socks=$(manual_opt "$custom" --psiphon-bind) ;;
 		esac
 	else
@@ -965,11 +996,12 @@ do_check_psiphon() {
 		esac
 		if [ "$psiphon_mode" = "only" ]; then
 			socks=$(uci_get socks_listen)
+			socks="${socks:-127.0.0.1:1819}"
 		else
 			socks=$(uci_get psiphon_bind)
 		fi
 	fi
-	socks=$(echo "$socks" | sed 's/0\.0\.0\.0/127.0.0.1/')
+	socks=$(local_proxy_address "$socks")
 	[ -z "$socks" ] && socks="127.0.0.1:1821"
 
 	if ! command -v curl >/dev/null 2>&1; then
@@ -979,7 +1011,7 @@ do_check_psiphon() {
 
 	log_info "Checking Psiphon exit via SOCKS5 ($socks)..."
 
-	raw=$(curl -s \
+	raw=$(curl -q --noproxy '' -s \
 		-w "\n%{http_code} %{time_total}" \
 		--socks5-hostname "$socks" \
 		--connect-timeout 8 --max-time 22 \
@@ -1400,12 +1432,9 @@ do_set() {
 					return 1
 				fi
 			fi
-			if [ "$value" = "only" ]; then
-				proto_psiphon=$(uci_get psiphon_mode)
-				if [ "$proto_psiphon" = "only" ]; then
-					log_err "tor_mode=only cannot be combined with psiphon_mode=only"
-					return 1
-				fi
+			if ! valid_carriers "$value" "$(uci_get psiphon_mode)"; then
+				log_err "tor_mode=only cannot be combined with psiphon_mode=only or any active psiphon mode. Only one reverse carrier is allowed."
+				return 1
 			fi ;;
 		tor_bind)
 			case "$value" in
@@ -1453,12 +1482,9 @@ do_set() {
 					return 1
 				fi
 			fi
-			if [ "$value" = "only" ]; then
-				proto_tor=$(uci_get tor_mode)
-				if [ "$proto_tor" = "only" ]; then
-					log_err "psiphon_mode=only cannot be combined with tor_mode=only"
-					return 1
-				fi
+			if ! valid_carriers "$value" "$(uci_get tor_mode)"; then
+				log_err "psiphon_mode=only cannot be combined with tor_mode=only or any active tor mode. Only one reverse carrier is allowed."
+				return 1
 			fi ;;
 		psiphon_bind)
 			case "$value" in
@@ -1700,32 +1726,92 @@ pw_global_get() {
 	$UCI -q get "${PW_CFG}.@global[0].$1" 2>/dev/null
 }
 
-# Sets PW_AE_HOST / PW_AE_PORT from aether.socks_listen.
+# The final exit is always --bind, including in reverse mode. The optional
+# carrier listeners would bypass the final WARP hop.
 pw_set_host_port() {
-	local listen host
-	listen="$(uci_get socks_listen)"
-	[ -n "$listen" ] || listen="0.0.0.0:1819"
+	local listen host custom
+	if [ "$(uci_get command_mode)" = manual ] && [ -n "$(uci_get custom_command)" ]; then
+		custom="$(uci_get custom_command)"
+		listen=$(manual_primary_listener "$custom")
+	else
+		listen="$(uci_get socks_listen)"
+		listen=${listen:-0.0.0.0:1819}
+	fi
+	valid_listener "$listen" || { log_err 'Invalid Aether SOCKS listener'; return 1; }
+	listen=$(local_proxy_address "$listen")
 	host="${listen%:*}"
-	case "$host" in
-		0.0.0.0|'')  host=127.0.0.1 ;;
-		':'|'::')    host='::1' ;;
-		'['*']')     host='::1' ;;
-	esac
-	PW_AE_HOST="$host"
 	PW_AE_PORT="${listen##*:}"
+	PW_AE_ADDR="$listen"
+	PW_AE_HOST="${host#\[}"
+	PW_AE_HOST="${PW_AE_HOST%\]}"
+}
+
+pw_route_risk() (
+	set -f
+	local port peer custom tor='' psi='' http th='' ph='' listener
+	port=$(pw_global_get node_socks_port)
+	port=${port:-1070}
+	custom=$(uci_get custom_command)
+	if [ "$(uci_get command_mode)" = manual ] && [ -n "$custom" ]; then
+		peer=$(manual_opt "$custom" --upstream)
+		http=$(manual_opt "$custom" --http-proxy)
+		case " $custom " in
+			*' --tor '*|*' --tor-reverse '*)
+				tor=$(manual_opt "$custom" --tor-bind)
+				tor=${tor:-127.0.0.1:1820} ;;
+		esac
+		case " $custom " in
+			*' --psiphon '*|*' --psiphon-reverse '*)
+				psi=$(manual_opt "$custom" --psiphon-bind)
+				psi=${psi:-127.0.0.1:1821} ;;
+		esac
+		th=$(manual_opt "$custom" --tor-http)
+		ph=$(manual_opt "$custom" --psiphon-http)
+	else
+		peer=$(uci_get upstream_proxy)
+		http=$(uci_get http_proxy)
+		case "$(uci_get tor_mode)" in
+			tunnel|reverse) tor=$(uci_get tor_bind); tor=${tor:-127.0.0.1:1820}; th=$(uci_get tor_http) ;;
+			only) http=''; th=$(uci_get tor_http) ;;
+		esac
+		case "$(uci_get psiphon_mode)" in
+			tunnel|reverse) psi=$(uci_get psiphon_bind); psi=${psi:-127.0.0.1:1821}; ph=$(uci_get psiphon_http) ;;
+			only) http=''; ph=$(uci_get psiphon_http) ;;
+		esac
+	fi
+	for listener in "$PW_AE_ADDR" "$tor" "$psi" "$http" "$th" "$ph"; do
+		[ -n "$listener" ] || continue
+		if [ "${listener##*:}" -eq "$port" ] 2>/dev/null; then
+			echo "Passwall2 SOCKS port $port overlaps an Aether listener. Assign a separate port."
+			return
+		fi
+	done
+	peer=${peer#*://}
+	peer=${peer##*@}
+	case "$peer" in
+		127.0.0.1:"$port"|localhost:"$port"|'[::1]':"$port")
+			echo 'Aether upstream points back to Passwall2. Remove the loop first.'
+			return ;;
+	esac
+	if [ "$(pw_global_get localhost_proxy)" = 1 ]; then
+		echo 'Disable Passwall2 localhost proxy before using Aether to avoid a routing loop.'
+	fi
+	return 0
+)
+
+pw_matches_endpoint() {
+	[ "$2" -eq "$PW_AE_PORT" ] 2>/dev/null || return 1
+	[ "$1" = "$PW_AE_HOST" ] && return 0
+	case "$1" in
+		localhost) [ "$PW_AE_HOST" = 127.0.0.1 ] || [ "$PW_AE_HOST" = ::1 ] ;;
+		*:*) [ "$(listener_host_key "$1")" = "$(listener_host_key "$PW_AE_HOST")" ] ;;
+		*) return 1 ;;
+	esac
 }
 
 pw_node_sections() {
 	$UCI -q show "$PW_CFG" 2>/dev/null |
 		sed -n "s/^$PW_CFG\.\([^.]*\)=nodes$/\1/p"
-}
-
-# Loopback socks nodes are candidates for pointing at Aether.
-pw_is_loopback_addr() {
-	case "$1" in
-		127.0.0.1|::1|localhost|0.0.0.0|'') return 0 ;;
-		*) return 1 ;;
-	esac
 }
 
 # A node belongs to this integration when its section name or remarks
@@ -1748,7 +1834,7 @@ pw_print_conflict_fix() {
 
 do_passwall_status() {
 	local sec proto addr prt remark first_sec
-	local matched_count=0 conflict_count=0
+	local matched_count=0 conflict_count=0 risk
 	matched_nodes="" conflict_nodes="" conflict_names=""
 
 	if ! pw_installed; then
@@ -1757,22 +1843,26 @@ do_passwall_status() {
 		return 1
 	fi
 
-	pw_set_host_port
 	echo "passwall2_present=1"
+	pw_set_host_port || { echo 'route_risk=Invalid Aether listener'; return 1; }
+	echo "selected_node=$(pw_global_get node)"
+	risk=$(pw_route_risk)
+	echo "route_risk=$risk"
 	echo "passwall2_enabled=$(pw_global_get enabled)"
 	echo "localhost_proxy=$(pw_global_get localhost_proxy)"
 	echo "client_proxy=$(pw_global_get client_proxy)"
-	echo "aether_socks_addr=${PW_AE_HOST}:${PW_AE_PORT}"
+	echo "aether_socks_addr=$PW_AE_ADDR"
 
 	for sec in $(pw_node_sections); do
 		proto="$($UCI -q get "$PW_CFG.$sec.protocol" 2>/dev/null)"
 		[ "$proto" = "socks" ] || continue
 		addr="$($UCI -q get "$PW_CFG.$sec.address" 2>/dev/null)"
-		pw_is_loopback_addr "$addr" || continue
 		prt="$($UCI -q get "$PW_CFG.$sec.port" 2>/dev/null)"
 		remark="$($UCI -q get "$PW_CFG.$sec.remarks" 2>/dev/null)"
-		pw_is_aether_node "$sec" "$remark" || continue
-		if [ "$addr" = "$PW_AE_HOST" ] && [ "$prt" = "$PW_AE_PORT" ]; then
+		if ! pw_is_aether_node "$sec" "$remark"; then
+			pw_matches_endpoint "$addr" "$prt" || continue
+		fi
+		if pw_matches_endpoint "$addr" "$prt"; then
 			matched_count=$((matched_count + 1))
 			matched_nodes="$matched_nodes $sec(${remark:-no-remarks})"
 		else
@@ -1788,6 +1878,7 @@ do_passwall_status() {
 	echo "conflict_nodes=$conflict_nodes"
 	echo "conflict_names=$conflict_names"
 
+	[ -z "$risk" ] || log_warn "$risk"
 	log_key "Passwall2" "installed (global enabled=$(pw_global_get enabled))"
 	log_key "Localhost Proxy" "$(pw_global_get localhost_proxy)"
 	log_key "Client Proxy" "$(pw_global_get client_proxy)"
@@ -1802,7 +1893,7 @@ do_passwall_status() {
 		pw_print_conflict_fix "$first_sec"
 	else
 		log_key "Matching Nodes" "none"
-		log_warn "No Passwall2 socks node points at ${PW_AE_HOST}:${PW_AE_PORT} (fix: aether-ctl passwall add-node)"
+		[ -n "$risk" ] || log_warn "No Passwall2 socks node points at ${PW_AE_HOST}:${PW_AE_PORT} (fix: aether-ctl passwall add-node)"
 	fi
 	return 0
 }
@@ -1837,7 +1928,18 @@ do_passwall_localhost() {
 		log_err "Passwall2 config not found"
 		return 1
 	fi
-	local pw_enabled
+	local pw_enabled selected
+	selected=$(pw_global_get node)
+	if [ "$value" = 1 ] && [ -n "$selected" ]; then
+		pw_set_host_port || return 1
+		if [ "$selected" = "$PW_NODE" ] || {
+			[ "$($UCI -q get "$PW_CFG.$selected.protocol")" = socks ] &&
+			pw_matches_endpoint "$($UCI -q get "$PW_CFG.$selected.address")" "$($UCI -q get "$PW_CFG.$selected.port")"
+		}; then
+			log_err "Select a different Passwall2 node before enabling router-local proxying through Aether"
+			return 1
+		fi
+	fi
 	pw_enabled="$(pw_global_get enabled)"
 	pw_apply "@global[0].localhost_proxy=$value" || return 1
 	if [ "$value" = "1" ]; then
@@ -1861,23 +1963,27 @@ do_passwall_add_node() {
 		log_err "Passwall2 config not found"
 		return 1
 	fi
-	if pw_node_sections | grep -Fxq "$sec" 2>/dev/null; then
+	if $UCI -q get "$PW_CFG.$sec" >/dev/null 2>&1; then
 		log_err "Passwall2 node '$sec' already exists; nothing to do"
 		return 1
 	fi
-	pw_set_host_port
-	# Never create a second Aether node. If any aether-marked loopback
+	pw_set_host_port || return 1
+	local risk
+	risk=$(pw_route_risk)
+	[ -z "$risk" ] || { log_err "$risk"; return 1; }
+	# Never create a second Aether node. If any aether-marked
 	# socks node exists, tell the operator how to reconcile instead of
 	# silently adding another entry.
 	for existing in $(pw_node_sections); do
 		proto="$($UCI -q get "$PW_CFG.$existing.protocol" 2>/dev/null)"
 		[ "$proto" = "socks" ] || continue
 		addr="$($UCI -q get "$PW_CFG.$existing.address" 2>/dev/null)"
-		pw_is_loopback_addr "$addr" || continue
 		prt="$($UCI -q get "$PW_CFG.$existing.port" 2>/dev/null)"
 		remark="$($UCI -q get "$PW_CFG.$existing.remarks" 2>/dev/null)"
-		pw_is_aether_node "$existing" "$remark" || continue
-		if [ "$addr" = "$PW_AE_HOST" ] && [ "$prt" = "$PW_AE_PORT" ]; then
+		if ! pw_is_aether_node "$existing" "$remark"; then
+			pw_matches_endpoint "$addr" "$prt" || continue
+		fi
+		if pw_matches_endpoint "$addr" "$prt"; then
 			log_err "Passwall2 node '$existing' already points at ${PW_AE_HOST}:${PW_AE_PORT}; nothing to do"
 		else
 			log_err "Passwall2 node '$existing' points at ${addr}:${prt} but Aether listens on ${PW_AE_HOST}:${PW_AE_PORT}"
@@ -1913,6 +2019,287 @@ do_passwall() {
 	esac
 }
 
+# Use the exact companion built for the installed core. A generic upstream
+# Psiphon executable may lack Cluvex's CDN extensions. Never run it to identify it.
+transport_bundle() {
+	local key
+	bundle_version=$(core_version)
+	case "$(uname -m)" in
+		x86_64|amd64) bundle_arch=x86_64 ;;
+		aarch64|arm64) bundle_arch=aarch64 ;;
+		armv7*) bundle_arch=armv7 ;;
+		*) echo 'Unsupported platform'; return 1 ;;
+	esac
+	key="$bundle_version/$bundle_arch"
+	case "$key" in
+		2.4.0/x86_64)
+			lyrebird_hash=cad26f72e7e6411e514131da7b0d477cbb2e248bb0c989a6bce6e4d4ce9dbd13
+			archive_hash=44763e765050806b91d10ee2e1a662eac61fd8251f133c3ac241ca3bd80fac4d
+			binary_hash=0ffe5cf61bb12bf14310c1dd24ba6af0b15475baf52291121af793508129484f ;;
+		2.4.0/armv7)
+			lyrebird_hash=9745d7799856c6993aae01ebd657472dce9e1049962eb820b6f525873b9cf667
+			archive_hash=a89bfaf5a25b6705243460c0b491ecdf216bf6f024a2ec39f9189cd4ee5eaf5b
+			binary_hash=719bf754d197ecb2b320e6251ace79109dc1972c6675206950bf8cb5a55f03ca ;;
+		2.4.0/aarch64)
+			lyrebird_hash=185cdbcfb8189cb502e841bc21ee5e19545bd0c4699bb656d21028ef5eacbd73
+			archive_hash=728d1433f08fb3155ebc042299a17fc0ee1afb8ec59f87616991da0f5a24afac
+			binary_hash=7cab04ebf82ceed76ae53b99c306db26233b80825b930e2e7288f07a4087387a ;;
+		2.5.0/x86_64)
+			lyrebird_hash=95b5d7150e57188bb661809cb14c7baefa7fa4ec298bd6c40f9da56c610952f5
+			archive_hash=83e4461c42ce063cfa89e0c3ba4bebfbd9509fae539ca9b234c32bc3a574d465
+			binary_hash=e560a3f76b6cc81436a7cb71532e7a2615579babe725b7ca878242f455d1d990 ;;
+		2.5.0/armv7)
+			lyrebird_hash=45c3c7fa7d721aa5ad35722a168efddc372ad41bcc81f85cffa8738e64b5bb8e
+			archive_hash=30872c1f7a0f238145da6a3f6830df23c0c658f081ef594ee3d15c4ce5afc8ae
+			binary_hash=9b3123310c7af3248ca26f35e1691456d3762b868664b0751a30f004f808f81a ;;
+		2.5.0/aarch64)
+			lyrebird_hash=6f32a077feba9af3581ed5d1e38b674f3cfaa144d2b8e785ae674e4025fa34fa
+			archive_hash=9641ad3fb918a67c0417ea4d64e352d348372f11027e84ebb4e17dc8e02c92f8
+			binary_hash=676aa01236693250ef92918cf99922241f71245e7b94743a303f581cc138c9c6 ;;
+		*) echo 'No verified companion for this release'; return 1 ;;
+	esac
+}
+
+transport_stopped() {
+	command -v pidof >/dev/null || return 1
+	if pidof aether psiphon-tunnel-core >/dev/null 2>&1 ||
+	   { [ "${1:-}" = tor ] && pidof lyrebird >/dev/null 2>&1; } ||
+	   /etc/init.d/aether running >/dev/null 2>&1; then
+		echo 'Stop Aether and its transports before maintenance. No running service was changed.'
+		return 1
+	fi
+	[ "$(uci_get command_mode)" != manual ] || return 1
+	if [ "${1:-}" = tor ]; then
+		[ -z "$(uci_get tor_pt)" ] && [ -z "$(uci_get tor_pt_dir)" ] ||
+			{ echo 'Custom Tor transport selected.'; return 1; }
+		return 0
+	fi
+	[ -z "$(uci_get psiphon_bin)" ] ||
+		{ echo 'Maintenance requires generated commands and the bundled binary.'; return 1; }
+}
+
+maintenance_lock() {
+	lock=/var/run/aether-maintenance.lock
+	mkdir "$lock" 2>/dev/null || { echo 'Cannot acquire Aether maintenance lock.' >&2; return 1; }
+	trap 'rmdir "$lock"' EXIT
+	trap 'exit 1' INT TERM HUP
+	maintenance_config_ready
+}
+
+maintenance_config_ready() {
+	local section_type
+	# Optional settings may be absent, but their parent section must load.
+	section_type=$("$UCI" -q get "$CFG") && [ "$section_type" = aether ] || {
+		echo 'Cannot load Aether UCI configuration. Maintenance aborted.' >&2
+		return 1
+	}
+}
+
+psi_clear_cache() (
+	maintenance_lock || exit 1
+	transport_stopped || exit 1
+	root=/etc/aether/aether.toml-psiphon
+	data="$root/ca.psiphon.PsiphonTunnel.tunnel-core"
+	path=$(uci_get config_path)
+	[ "${path:-/etc/aether/aether.toml}" = /etc/aether/aether.toml ] &&
+		[ -z "$(uci_get psiphon_dir)" ] && [ -z "$(uci_get psiphon_config)" ] &&
+		[ ! -L /etc/aether ] && [ ! -L "$root" ] && [ ! -L "$data" ] && [ ! -L "$data/datastore" ] ||
+		{ echo 'Only the default local Psiphon cache can be cleared.'; exit 1; }
+	maintenance_config_ready || exit 1
+	rm -f "$data/remote_server_list" "$data/remote_server_list.part" "$data/remote_server_list.part.etag" \
+		"$data/datastore/psiphon.boltdb" || exit 1
+	echo 'Psiphon server cache cleared. Handshake, Tor and WARP files retained.'
+)
+
+companion_owned() {
+	[ ! -L /usr/bin/pt ] && [ ! -L /usr/share/aether ] || return 1
+	for target in "$bin" "$stamp"; do
+		[ ! -L "$target" ] && { [ ! -e "$target" ] || [ -f "$target" ]; } || return 1
+	done
+	[ -e "$bin" ] || return 0
+	receipt_line=$(sha256sum "$bin") || return 1
+	[ -f "$stamp" ] && [ "$(cat "$stamp")" = "$receipt_line" ] ||
+		{ echo 'Refusing to overwrite an unmanaged binary.'; return 1; }
+}
+
+companion_restore() {
+	if [ -f "$work/$1" ]; then
+		if [ "$1" = receipt ] && [ -f "$2" ] && [ "$(cat "$work/$1")" = "$(cat "$2")" ]; then return 0; fi
+		mv -f "$work/$1" "$2"
+	else
+		rm -f "$2"
+	fi
+}
+
+companion_cleanup() {
+	trap '' INT TERM HUP
+	keep=0
+	if [ "$pending" = 1 ]; then
+		companion_restore binary "$bin" || keep=1
+		companion_restore receipt "$stamp" || keep=1
+	fi
+	[ -z "$stage" ] || rm -f "$stage"
+	[ -z "$marker" ] || rm -f "$marker"
+	if [ "$keep" = 1 ]; then
+		echo "Rollback incomplete. Recovery files retained in $work" >&2
+	else
+		rm -rf "$work"
+	fi
+	rmdir "$lock"
+}
+
+transport_companion() (
+	set -e
+	umask 077
+	if [ "$1" = repair ]; then maintenance_lock || exit 1; fi
+	transport_bundle || exit 1
+	kind=${2:-psi}
+	if [ "$kind" = tor ]; then
+		name=lyrebird
+		binary_hash=$lyrebird_hash
+		[ -z "$(uci_get tor_pt)" ] && [ -z "$(uci_get tor_pt_dir)" ] || { echo 'Custom Tor transport selected.'; exit 1; }
+	else
+		name=psiphon-tunnel-core
+		[ -z "$(uci_get psiphon_bin)" ] || { echo 'Custom Psiphon binary selected. No changes.'; exit 1; }
+	fi
+	bin=/usr/bin/pt/$name
+	stamp=/usr/share/aether/$name.sha256
+	echo "Aether $bundle_version / $bundle_arch / expected $name SHA256 $binary_hash"
+	if [ -f "$bin" ] && [ ! -L "$bin" ] && [ -x "$bin" ] &&
+		[ "$(sha256sum "$bin" | cut -d' ' -f1)" = "$binary_hash" ]; then
+		echo 'Installed companion matches the release.'
+		if [ "$kind" = tor ]; then "$bin" -version 2>&1; fi
+		exit 0
+	fi
+	echo 'Companion missing or different.'
+	[ "$1" = repair ] || exit 0
+	transport_stopped "$kind" || exit 1
+	companion_owned || exit 1
+	work=$(mktemp -d /tmp/aether-pt-update.XXXXXX) || exit 1
+	stage=''
+	marker=''
+	pending=0
+	trap 'companion_cleanup' EXIT
+	url="https://github.com/CluvexStudio/Aether/releases/download/v$bundle_version/aether-linux-$bundle_arch-musl.tar.gz"
+	curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 60 -o "$work/bundle" "$url" || exit 1
+	[ "$(sha256sum "$work/bundle" | cut -d' ' -f1)" = "$archive_hash" ] || { echo 'Archive checksum mismatch'; exit 1; }
+	mkdir -p /usr/bin/pt || exit 1
+	stage=$(mktemp /usr/bin/pt/.aether-pt.XXXXXX) || exit 1
+	tar -xzOf "$work/bundle" "pt/$name" >"$stage" || exit 1
+	[ "$(sha256sum "$stage" | cut -d' ' -f1)" = "$binary_hash" ] || { echo 'Binary checksum mismatch'; exit 1; }
+	chmod 755 "$stage" || exit 1
+	marker=$(mktemp /usr/share/aether/.aether-pt.XXXXXX) || exit 1
+	printf '%s  %s\n' "$binary_hash" "$bin" >"$marker" || exit 1
+	transport_stopped "$kind" || exit 1
+	[ "$(core_version)" = "$bundle_version" ] || exit 1
+	companion_owned || exit 1
+	if [ -f "$bin" ]; then cp -p "$bin" "$work/binary" || exit 1; fi
+	if [ -f "$stamp" ]; then cp -p "$stamp" "$work/receipt" || exit 1; fi
+	companion_owned || exit 1
+	# The download can outlive UCI availability.
+	maintenance_config_ready || exit 1
+	pending=1
+	mv -f "$stage" "$bin" || exit 1
+	mv -f "$marker" "$stamp" || exit 1
+	pending=0
+	echo "Matching $name installed. No services restarted."
+)
+
+tor_inspect() (
+	root=$(uci_get tor_dir)
+	base=$(uci_get config_path)
+	base=${base:-/etc/aether/aether.toml}
+	stem=${base##*/}
+	root=${root:-${base%/*}/${stem%.*}-tor}
+	case "$root" in /*) ;; *) echo 'Use an absolute Tor directory'; exit 1 ;; esac
+	for dir in / /etc "$root" "$root/state" "$root/cache"; do
+		if [ -L "$dir" ]; then echo "$dir: symbolic link, check Arti trust"
+		elif [ -d "$dir" ]; then
+			ls -ldn "$dir" | awk '{print $1, ($3 != 0 || $1 ~ /^.....w|^........w/ ? "check ownership and permissions" : "OK"), $NF}'
+		else echo "$dir: not created"; fi
+	done
+	last=unknown
+	if [ -f "$root/bridges-worked.txt" ] && [ ! -L "$root/bridges-worked.txt" ]; then
+		saved=$(head -c 32 "$root/bridges-worked.txt")
+		case "$saved" in vanilla|obfs4|webtunnel|snowflake|meek_lite|meek|obfs3|conjure) last="$saved" ;; esac
+	fi
+	echo "Last successful automatic transport: $last"
+	ptdir=$(uci_get tor_pt_dir)
+	for name in lyrebird obfs4proxy webtunnel-client snowflake-client meek-client; do
+		if [ -x "/usr/bin/pt/$name" ] || { [ -n "$ptdir" ] && [ -x "$ptdir/$name" ]; }; then
+			echo "$name: installed"
+		else echo "$name: no standalone binary"; fi
+	done
+	custom=$(uci_get tor_pt)
+	if [ -n "$custom" ]; then
+		if [ -x "${custom#*=}" ]; then echo 'Custom transport: executable'; else echo 'Custom transport: missing'; fi
+	fi
+)
+
+tor_clean() (
+	maintenance_lock || exit 1
+	transport_stopped tor || exit 1
+	root=/etc/aether/aether-tor
+	path=$(uci_get config_path)
+	[ "${path:-/etc/aether/aether.toml}" = /etc/aether/aether.toml ] &&
+		[ -z "$(uci_get tor_dir)" ] && [ -z "$(uci_get psiphon_dir)" ] &&
+		[ ! -L /etc/aether ] && [ ! -L "$root" ] && [ ! -L "$root/attempts" ] ||
+		{ echo 'Only default, separate local state paths are supported.'; exit 1; }
+	maintenance_config_ready || exit 1
+	case "$1" in
+		forget) rm -f "$root/bridges-worked.txt" && echo 'Transport preference cleared.' ;;
+		cache)
+			# Validate every candidate before deleting the first database.
+			set --
+			for dir in "$root" "$root"/attempts/*; do
+				[ -d "$dir/cache" ] || continue
+				[ ! -L "$dir" ] && [ ! -L "$dir/cache" ] || exit 1
+				set -- "$@" "$dir"
+			done
+			for dir in "$@"; do
+				[ ! -L "$dir" ] && [ ! -L "$dir/cache" ] || exit 1
+				# Only known Arti directory cache files. Never delete state or keys.
+				rm -f "$dir/cache/dir.sqlite3" "$dir/cache/dir.sqlite3-wal" "$dir/cache/dir.sqlite3-shm" || exit 1
+			done
+			echo 'Directory database cache cleared. Tor state and transport memory retained.' ;;
+	esac
+)
+
+tor_probe() (
+	local op="$1" url="${2:-}" host trace result
+	socks=$(tor_listener) || exit 1
+	[ -n "$socks" ] || exit 1
+	set -- -q -sS --proto '=https' --connect-timeout 8 --max-time 18 --max-filesize 524288
+	case "$op" in
+		direct|direct6) set -- "$@" --noproxy '*' ;;
+		*) set -- "$@" --noproxy '' --socks5-hostname "$socks" ;;
+	esac
+	case "$op" in
+		exit|direct|ipv6|direct6)
+			host=www.cloudflare.com
+			case "$op" in ipv6|direct6) host=ipv6.cloudflare.com ;; esac
+			[ "$op" != direct6 ] || set -- "$@" -6
+			trace=$(curl "$@" -f "https://$host/cdn-cgi/trace") || exit 1
+			printf '%s\n' "$trace" | awk '/^ip=[0-9a-fA-F:.]+$/{ip=substr($0,4)} /^loc=[A-Z][A-Z]$/{cc=substr($0,5)} END{if(!ip)exit 1; print ip,cc}' ;;
+		socks)
+			result=$(curl "$@" --head -o /dev/null -w '%{time_connect}' https://check.torproject.org/) || exit 1
+			echo "SOCKS5 at $socks accepted HTTPS · TCP connect ${result}s" ;;
+		speed)
+			result=$(curl "$@" -f -o /dev/null -w 'Downloaded %{size_download} bytes at %{speed_download} B/s' 'https://speed.cloudflare.com/__down?bytes=262144') || exit 1
+			echo "$result" ;;
+		dns|url)
+			if [ "$op" = dns ]; then url=https://www.torproject.org/; fi
+			case "$url" in https://*) ;; *) echo 'HTTPS required'; exit 1 ;; esac
+			host=${url#https://}; host=${host%%/*}
+			valid_domain "$host" && [ "${#url}" -le 512 ] || { echo 'Use a DNS name without credentials or port'; exit 1; }
+			host=$(printf '%s' "$host" | tr 'A-Z' 'a-z')
+			case "$host" in *.local|*.localhost|*.lan|*.internal) exit 1 ;; esac
+			result=$(curl "$@" --globoff --head -o /dev/null -w 'HTTP %{http_code} · %{time_total}s' "$url") || exit 1
+			echo "SOCKS remote hostname / TLS OK · $result" ;;
+		*) exit 1 ;;
+	esac
+)
+
 case "${1:-}" in
 	start)    do_start ;;
 	stop)     do_stop ;;
@@ -1925,6 +2312,16 @@ case "${1:-}" in
 	test)     do_test "$2" ;;
 	check-ip|ip) do_check_ip ;;
 	check-tor|tor-ip) do_check_tor ;;
+	tor-inspect) tor_inspect ;;
+	tor-probe) tor_probe "$2" "$3" ;;
+	tor-companion) transport_companion check tor ;;
+	tor-repair) transport_companion repair tor ;;
+	tor-cache) tor_clean cache ;;
+	tor-forget) tor_clean forget ;;
+	psi-check) transport_companion check ;;
+	psi-repair) transport_companion repair ;;
+	psi-cache) psi_clear_cache ;;
+	psi-edge) psi_edge_check "$2" "$3" ;;
 	check-psiphon|psiphon-ip) do_check_psiphon ;;
 	log)      do_log "$2" ;;
 	passwall) shift; do_passwall "$@" ;;
@@ -1948,6 +2345,9 @@ case "${1:-}" in
 		echo "  test <host>     Test connection through the tunnel"
 		echo "  check-ip        Check public IP address, country, and ping"
 		echo "  ip              Alias for check-ip"
+		echo "  tor-inspect / tor-companion    Inspect Tor state and verify bundled Lyrebird"
+		echo "  tor-cache / tor-forget / tor-repair    Stopped service maintenance"
+		echo "  tor-probe <socks|exit|ipv6|dns|speed|url HTTPS_URL>    Test via Tor"
 		echo "  check-tor       Check Tor exit IP and IsTor status (v2.0.0+)"
 		echo "  check-psiphon   Check Psiphon exit IP (v2.1.0+)"
 		echo "  log [lines]     Show Aether logs (default 50 lines)"

@@ -47,7 +47,7 @@ local_socks_address() {
 
 probe_data_plane() {
 	local socks="$1" result
-	result="$(curl -sS -o /dev/null -w '%{http_code}' \
+	result="$(curl -q --noproxy '' -sS -o /dev/null -w '%{http_code}' \
 		--socks5-hostname "$socks" \
 		--connect-timeout 10 --max-time 20 \
 		https://cp.cloudflare.com/generate_204 2>/dev/null)" || return 1
