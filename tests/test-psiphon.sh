@@ -87,6 +87,16 @@ if (set -e; transport_companion repair) >"$tmpdir/out" 2>&1; then fail 'bad chec
 	[ -f "$tmpdir/injected" ] && [ -x "$bin" ] && [ "$(cat "$bin")" = old ] &&
 		[ "$(cat "$stamp")" = "$(sha256sum "$bin")" ] || fail 'pair rollback'
 	unset -f mv
+	# UCI may become unavailable while the release archive is downloading.
+	(
+		curl() {
+			while [ "$1" != -o ]; do shift; done
+			cp "$archive" "$2"
+			UCI=false
+		}
+		if transport_companion repair; then fail 'repair continued after losing UCI'; fi
+		[ "$(cat "$bin")" = old ] && [ "$(cat "$stamp")" = "$(sha256sum "$bin")" ] || fail 'pair changed'
+	)
 	mkdir "$tmpdir/lock"
 	if transport_companion repair; then fail 'concurrent repair'; fi
 	if tor_clean cache; then fail 'concurrent cache maintenance'; fi
@@ -121,6 +131,14 @@ echo obfs4 >"$torroot/bridges-worked.txt"
 running=1
 if tor_clean cache >/dev/null; then fail 'active Tor cache removal'; fi
 running=0
+mkdir -p "$torroot/cache" "$tmpdir/outside"
+touch "$torroot/cache/dir.sqlite3" "$tmpdir/outside/dir.sqlite3"
+mkdir "$torroot/attempts/other"
+ln -s "$tmpdir/outside" "$torroot/attempts/other/cache"
+if tor_clean cache; then fail 'linked cache accepted'; fi
+[ -f "$torroot/cache/dir.sqlite3" ] && [ -f "$torroot/attempts/direct/cache/dir.sqlite3" ] &&
+	[ -f "$tmpdir/outside/dir.sqlite3" ] || fail 'partial cleanup before path rejection'
+rm "$torroot/attempts/other/cache"
 tor_clean cache >/dev/null
 [ ! -f "$torroot/attempts/direct/cache/dir.sqlite3" ] || fail 'cache unchanged'
 [ -f "$data/remote_server_list" ] && [ -f "$torroot/state/keys" ] && [ -f "$torroot/bridges-worked.txt" ] || fail 'unrelated deletion'

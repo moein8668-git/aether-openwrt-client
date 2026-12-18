@@ -2083,6 +2083,11 @@ maintenance_lock() {
 	mkdir "$lock" 2>/dev/null || { echo 'Cannot acquire Aether maintenance lock.' >&2; return 1; }
 	trap 'rmdir "$lock"' EXIT
 	trap 'exit 1' INT TERM HUP
+	maintenance_config_ready
+}
+
+maintenance_config_ready() {
+	local section_type
 	# Optional settings may be absent, but their parent section must load.
 	section_type=$("$UCI" -q get "$CFG") && [ "$section_type" = aether ] || {
 		echo 'Cannot load Aether UCI configuration. Maintenance aborted.' >&2
@@ -2100,6 +2105,7 @@ psi_clear_cache() (
 		[ -z "$(uci_get psiphon_dir)" ] && [ -z "$(uci_get psiphon_config)" ] &&
 		[ ! -L /etc/aether ] && [ ! -L "$root" ] && [ ! -L "$data" ] && [ ! -L "$data/datastore" ] ||
 		{ echo 'Only the default local Psiphon cache can be cleared.'; exit 1; }
+	maintenance_config_ready || exit 1
 	rm -f "$data/remote_server_list" "$data/remote_server_list.part" "$data/remote_server_list.part.etag" \
 		"$data/datastore/psiphon.boltdb" || exit 1
 	echo 'Psiphon server cache cleared. Handshake, Tor and WARP files retained.'
@@ -2190,6 +2196,8 @@ transport_companion() (
 	if [ -f "$bin" ]; then cp -p "$bin" "$work/binary" || exit 1; fi
 	if [ -f "$stamp" ]; then cp -p "$stamp" "$work/receipt" || exit 1; fi
 	companion_owned || exit 1
+	# The download can outlive UCI availability.
+	maintenance_config_ready || exit 1
 	pending=1
 	mv -f "$stage" "$bin" || exit 1
 	mv -f "$marker" "$stamp" || exit 1
@@ -2237,11 +2245,18 @@ tor_clean() (
 		[ -z "$(uci_get tor_dir)" ] && [ -z "$(uci_get psiphon_dir)" ] &&
 		[ ! -L /etc/aether ] && [ ! -L "$root" ] && [ ! -L "$root/attempts" ] ||
 		{ echo 'Only default, separate local state paths are supported.'; exit 1; }
+	maintenance_config_ready || exit 1
 	case "$1" in
 		forget) rm -f "$root/bridges-worked.txt" && echo 'Transport preference cleared.' ;;
 		cache)
+			# Validate every candidate before deleting the first database.
+			set --
 			for dir in "$root" "$root"/attempts/*; do
 				[ -d "$dir/cache" ] || continue
+				[ ! -L "$dir" ] && [ ! -L "$dir/cache" ] || exit 1
+				set -- "$@" "$dir"
+			done
+			for dir in "$@"; do
 				[ ! -L "$dir" ] && [ ! -L "$dir/cache" ] || exit 1
 				# Only known Arti directory cache files. Never delete state or keys.
 				rm -f "$dir/cache/dir.sqlite3" "$dir/cache/dir.sqlite3-wal" "$dir/cache/dir.sqlite3-shm" || exit 1
