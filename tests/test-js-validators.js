@@ -180,3 +180,35 @@ assert(!observed.lines.join(' ').includes('secret'));
 assert.strictEqual(torSnapshot(boot+'\naether[4]: tor is ready',4,0).pct,100);
 assert.strictEqual(torCountry('192.0.2.1 DE'),'192.0.2.1 DE 🇩🇪');
 console.log('Tor log, country and bridge validation passed');
+
+// Exercise the actual Live Logs click handlers and polling callback.
+(async function testLiveLogs() {
+	const code = src.slice(src.indexOf('// Pause/resume button'), src.indexOf('// Poll every 2 seconds'));
+	const logContent = { textContent: 'first\nold\n' };
+	const stub = { appendChild() {} };
+	let resolve;
+	const controls = new Function('st', 'logContent', 'E', 'el', 'logSection', 'autoScrollLabel', 'autoScroll', 'document', 'callFileExec',
+		code + '\nreturn { clearBtn, pauseBtn, fetchLatestLogs };'
+	)({ logs: logContent.textContent }, logContent, (_, attrs) => attrs, stub, stub, {}, true, {}, () => new Promise(done => { resolve = done; }));
+	async function poll(stdout, clear) {
+		controls.fetchLatestLogs();
+		if (clear) controls.clearBtn.click();
+		resolve({ stdout });
+		await new Promise(done => setImmediate(done));
+	}
+	await poll('first\nold\n', true);
+	assert.strictEqual(logContent.textContent, '', 'pending poll restored cleared logs');
+	await poll('old\n');
+	assert.strictEqual(logContent.textContent, '');
+	await poll('old\nnew\n');
+	assert.strictEqual(logContent.textContent, 'new\n');
+	controls.pauseBtn.click();
+	controls.clearBtn.click();
+	controls.pauseBtn.click();
+	resolve({ stdout: 'old\nnew\nnew\n' });
+	await new Promise(done => setImmediate(done));
+	assert.strictEqual(logContent.textContent, 'new\n');
+	await poll('rotated\n');
+	assert.strictEqual(logContent.textContent, 'rotated\n');
+	console.log('Live Logs clear, pause, duplicate and rotation checks passed');
+})().catch(err => { console.error(err); process.exitCode = 1; });

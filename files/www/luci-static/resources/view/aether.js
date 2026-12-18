@@ -1007,7 +1007,7 @@ return view.extend({
 			var logSection = E('div', { 'class': 'cbi-section' }, [
 				E('h3', { 'style': 'margin-top:0' }, 'Live Logs'),
 				E('p', { 'style': 'margin:4px 0 10px 0;color:#666;font-size:13px' },
-					'Auto-updating Aether log output. Streaming in real-time.')
+					'Clear hides displayed entries until you reload this page. System logs are unchanged.')
 			]);
 
 			var logContent = E('pre', {
@@ -1045,6 +1045,12 @@ return view.extend({
 				}
 			});
 
+			// Keep the polling position independent of the visible log.
+			function logLines(text) {
+				return text.split('\n').filter(function(line) { return line.trim() !== ''; });
+			}
+			var previousLogs = logLines(st.logs || '');
+
 			// Clear button
 			var clearBtn = E('input', {
 				'type': 'button',
@@ -1073,59 +1079,20 @@ return view.extend({
 					var logs = (r && r.stdout) ? r.stdout : '';
 					if (!logs) return;
 
-					var currentText = logContent.textContent || '';
-					if (currentText === '(no logs)' || currentText === '') {
-						logContent.textContent = logs;
-						return;
+					// Match the longest overlap so repeated messages are counted.
+					var rows = logLines(logs);
+					var overlap = Math.min(previousLogs.length, rows.length);
+					for (; overlap > 0; overlap--) {
+						var offset = previousLogs.length - overlap;
+						var i = 0;
+						while (i < overlap && previousLogs[offset + i] === rows[i]) i++;
+						if (i === overlap) break;
 					}
-
-					/* Find lines that appeared AFTER the last line we already have.
-					   Take the last non-empty line of the current buffer and
-					   look for it in the new logread output.  Everything after
-					   that position is new.  If the last line is NOT found (log
-					   rotated or buffer exceeded), replace the entire buffer. */
-					var currentLines = currentText.split('\n');
-					var lastLine = '';
-					for (var i = currentLines.length - 1; i >= 0; i--) {
-						if (currentLines[i].trim() !== '') {
-							lastLine = currentLines[i];
-							break;
-						}
-					}
-
-					if (!lastLine) {
-						logContent.textContent = logs;
-						return;
-					}
-
-					var newLines = logs.split('\n');
-					var matchPos = -1;
-					for (var j = 0; j < newLines.length; j++) {
-						if (newLines[j] === lastLine) {
-							matchPos = j;
-						}
-					}
-
-					if (matchPos >= 0 && matchPos < newLines.length - 1) {
-						/* append everything after the matched line */
-						var tail = newLines.slice(matchPos + 1).join('\n');
-						if (tail.trim() !== '') {
-							if (logContent.textContent.slice(-1) !== '\n') {
-								logContent.textContent += '\n';
-							}
-							logContent.textContent += tail;
-							if (tail.slice(-1) !== '\n') {
-								logContent.textContent += '\n';
-							}
-						}
-					} else if (matchPos >= 0) {
-						/* last line matches and nothing after it — no new logs */
-						return;
-					} else {
-						/* last line not found — log rotated or buffer exceeded,
-						   replace entire content with fresh window */
-						logContent.textContent = logs;
-					}
+					previousLogs = rows;
+					if (overlap === rows.length) return;
+					var visible = overlap && logContent.textContent !== '(no logs)' ? logContent.textContent : '';
+					if (visible && visible.slice(-1) !== '\n') visible += '\n';
+					logContent.textContent = visible + rows.slice(overlap).join('\n') + '\n';
 
 					/* Trim to last 500 lines */
 					var allLines = logContent.textContent.split('\n');
