@@ -196,6 +196,13 @@ for version in 2.4.0 2.5.0; do
 	has '--tor '
 	has '--psiphon '
 	has "--psiphon-config $PSI_RUNTIME/profile.json"
+	has "file $PSI_RUNTIME/profile.json "
+	ssh_profile=$(cat "$PSI_RUNTIME/profile.json")
+	test_psiphon_transport=tls
+	run
+	has "file $PSI_RUNTIME/profile.json "
+	[ "$ssh_profile" != "$(cat "$PSI_RUNTIME/profile.json")" ] || fail 'unchanged TLS profile'
+	test_psiphon_transport=ssh
 	grep -q '"ConnectionWorkerPoolSize":16' "$PSI_RUNTIME/profile.json" || fail workers
 	test_psiphon_dns='1.2.3.4","x":true'
 	reject 'invalid DNS'
@@ -242,6 +249,7 @@ for version in 2.4.0 2.5.0; do
 	has '--tor '
 	has '--psiphon '
 	has "--tor-bridge-file $TOR_RUNTIME/bridges"
+	has "file $TOR_RUNTIME/bridges $PSI_RUNTIME/profile.json "
 	lacks external
 	lacks 'cert='
 	has AETHER_TOR_DIRECT_SECS=90

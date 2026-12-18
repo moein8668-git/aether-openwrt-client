@@ -163,7 +163,7 @@ start_service() {
 	local tor_relays tor_relay_ports tor_bridge_file tor_http
 	local exit_loc exit_loc_secs stats stats_secs
 	local transport_env=''
-	local psi_config psi_probe
+	local psi_config psi_probe tracked_bridge=""
 	local psiphon_mode psiphon_bind psiphon_http psiphon_front psiphon_region psiphon_dir
 	local command_mode custom_command
 	local manual_args
@@ -634,12 +634,18 @@ start_service() {
 				if [ -n "$tor_bridge_file" ]; then
 					procd_append_param command --tor-bridge-file "$tor_bridge_file"
 					# Reload even when the path is unchanged and only the lines changed.
-					procd_set_param file "$tor_bridge_file"
+					tracked_bridge="$tor_bridge_file"
 				fi
 				[ -n "$tor_http" ] &&
 					procd_append_param command --tor-http "$tor_http"
 			fi
 		fi
+	fi
+	# Set the complete file list once so neither transport replaces the other.
+	if [ -n "$psi_config" ] && [ "$psi_config" = "$PSI_RUNTIME/profile.json" ]; then
+		procd_set_param file ${tracked_bridge:+"$tracked_bridge"} "$psi_config"
+	elif [ -n "$tracked_bridge" ]; then
+		procd_set_param file "$tracked_bridge"
 	fi
 	if [ "$supports_v21" -eq 1 ]; then
 		case "$exit_loc" in

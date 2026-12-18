@@ -2083,6 +2083,11 @@ maintenance_lock() {
 	mkdir "$lock" 2>/dev/null || { echo 'Cannot acquire Aether maintenance lock.' >&2; return 1; }
 	trap 'rmdir "$lock"' EXIT
 	trap 'exit 1' INT TERM HUP
+	# Optional settings may be absent, but their parent section must load.
+	section_type=$("$UCI" -q get "$CFG") && [ "$section_type" = aether ] || {
+		echo 'Cannot load Aether UCI configuration. Maintenance aborted.' >&2
+		return 1
+	}
 }
 
 psi_clear_cache() (

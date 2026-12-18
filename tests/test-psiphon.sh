@@ -10,6 +10,9 @@ sed -n '/^transport_bundle()/,/^case "${1:-}" in/p' "$ROOT/files/usr/bin/aether-
 		-e "s|/usr/share/aether|$tmpdir/share|g" -e 's|/etc/init.d/aether running|false|' >"$tmpdir/functions"
 . "$tmpdir/functions"
 fail() { echo "Failed: $*" >&2; exit 1; }
+CFG=aether.main
+UCI=mock_uci
+mock_uci() { [ "$*" = "-q get aether.main" ] && echo aether; }
 uci_get() { :; }
 pidof() { [ "$running" = 1 ]; }
 running=1
@@ -20,6 +23,14 @@ touch "$tmpdir/etc/aether/aether.toml" "$tmpdir/etc/aether/tor"
 if psi_clear_cache >/dev/null; then fail 'running cache removal'; fi
 [ -f "$data/datastore/psiphon.boltdb" ]
 running=0
+(
+	UCI=false
+	uci_get() { return 1; }
+	if psi_clear_cache 2>"$tmpdir/error"; then fail 'cache cleared without UCI'; fi
+	grep -q 'Cannot load Aether UCI' "$tmpdir/error"
+	[ -f "$data/datastore/psiphon.boltdb" ] && [ -f "$data/remote_server_list.part" ] || fail 'cache lost'
+	[ ! -d "$tmpdir/lock" ] || fail 'maintenance lock leaked'
+)
 psi_clear_cache >/dev/null
 [ ! -e "$data/datastore/psiphon.boltdb" ] && [ ! -e "$data/remote_server_list.part" ] || fail 'cache not cleared'
 [ -f "$data/keep" ] && [ -f "$tmpdir/etc/aether/aether.toml" ] && [ -f "$tmpdir/etc/aether/tor" ] || fail 'unrelated removal'
