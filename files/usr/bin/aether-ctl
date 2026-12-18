@@ -1799,6 +1799,16 @@ pw_route_risk() (
 	return 0
 )
 
+pw_matches_endpoint() {
+	[ "$2" -eq "$PW_AE_PORT" ] 2>/dev/null || return 1
+	[ "$1" = "$PW_AE_HOST" ] && return 0
+	case "$1" in
+		localhost) [ "$PW_AE_HOST" = 127.0.0.1 ] || [ "$PW_AE_HOST" = ::1 ] ;;
+		*:*) [ "$(listener_host_key "$1")" = "$(listener_host_key "$PW_AE_HOST")" ] ;;
+		*) return 1 ;;
+	esac
+}
+
 pw_node_sections() {
 	$UCI -q show "$PW_CFG" 2>/dev/null |
 		sed -n "s/^$PW_CFG\.\([^.]*\)=nodes$/\1/p"
@@ -1850,9 +1860,9 @@ do_passwall_status() {
 		prt="$($UCI -q get "$PW_CFG.$sec.port" 2>/dev/null)"
 		remark="$($UCI -q get "$PW_CFG.$sec.remarks" 2>/dev/null)"
 		if ! pw_is_aether_node "$sec" "$remark"; then
-			[ "$addr" = "$PW_AE_HOST" ] && [ "$prt" = "$PW_AE_PORT" ] || continue
+			pw_matches_endpoint "$addr" "$prt" || continue
 		fi
-		if [ "$addr" = "$PW_AE_HOST" ] && [ "$prt" = "$PW_AE_PORT" ]; then
+		if pw_matches_endpoint "$addr" "$prt"; then
 			matched_count=$((matched_count + 1))
 			matched_nodes="$matched_nodes $sec(${remark:-no-remarks})"
 		else
@@ -1920,9 +1930,15 @@ do_passwall_localhost() {
 	fi
 	local pw_enabled selected
 	selected=$(pw_global_get node)
-	if [ "$value" = 1 ] && [ "$selected" = "$PW_NODE" ]; then
-		log_err "Select a different Passwall2 node before enabling router-local proxying through Aether"
-		return 1
+	if [ "$value" = 1 ] && [ -n "$selected" ]; then
+		pw_set_host_port || return 1
+		if [ "$selected" = "$PW_NODE" ] || {
+			[ "$($UCI -q get "$PW_CFG.$selected.protocol")" = socks ] &&
+			pw_matches_endpoint "$($UCI -q get "$PW_CFG.$selected.address")" "$($UCI -q get "$PW_CFG.$selected.port")"
+		}; then
+			log_err "Select a different Passwall2 node before enabling router-local proxying through Aether"
+			return 1
+		fi
 	fi
 	pw_enabled="$(pw_global_get enabled)"
 	pw_apply "@global[0].localhost_proxy=$value" || return 1
@@ -1965,9 +1981,9 @@ do_passwall_add_node() {
 		prt="$($UCI -q get "$PW_CFG.$existing.port" 2>/dev/null)"
 		remark="$($UCI -q get "$PW_CFG.$existing.remarks" 2>/dev/null)"
 		if ! pw_is_aether_node "$existing" "$remark"; then
-			[ "$addr" = "$PW_AE_HOST" ] && [ "$prt" = "$PW_AE_PORT" ] || continue
+			pw_matches_endpoint "$addr" "$prt" || continue
 		fi
-		if [ "$addr" = "$PW_AE_HOST" ] && [ "$prt" = "$PW_AE_PORT" ]; then
+		if pw_matches_endpoint "$addr" "$prt"; then
 			log_err "Passwall2 node '$existing' already points at ${PW_AE_HOST}:${PW_AE_PORT}; nothing to do"
 		else
 			log_err "Passwall2 node '$existing' points at ${addr}:${prt} but Aether listens on ${PW_AE_HOST}:${PW_AE_PORT}"
@@ -2062,7 +2078,15 @@ transport_stopped() {
 		{ echo 'Maintenance requires generated commands and the bundled binary.'; return 1; }
 }
 
+maintenance_lock() {
+	lock=/var/run/aether-maintenance.lock
+	mkdir "$lock" 2>/dev/null || { echo 'Cannot acquire Aether maintenance lock.' >&2; return 1; }
+	trap 'rmdir "$lock"' EXIT
+	trap 'exit 1' INT TERM HUP
+}
+
 psi_clear_cache() (
+	maintenance_lock || exit 1
 	transport_stopped || exit 1
 	root=/etc/aether/aether.toml-psiphon
 	data="$root/ca.psiphon.PsiphonTunnel.tunnel-core"
@@ -2076,10 +2100,48 @@ psi_clear_cache() (
 	echo 'Psiphon server cache cleared. Handshake, Tor and WARP files retained.'
 )
 
+companion_owned() {
+	[ ! -L /usr/bin/pt ] && [ ! -L /usr/share/aether ] || return 1
+	for target in "$bin" "$stamp"; do
+		[ ! -L "$target" ] && { [ ! -e "$target" ] || [ -f "$target" ]; } || return 1
+	done
+	[ -e "$bin" ] || return 0
+	receipt_line=$(sha256sum "$bin") || return 1
+	[ -f "$stamp" ] && [ "$(cat "$stamp")" = "$receipt_line" ] ||
+		{ echo 'Refusing to overwrite an unmanaged binary.'; return 1; }
+}
+
+companion_restore() {
+	if [ -f "$work/$1" ]; then
+		if [ "$1" = receipt ] && [ -f "$2" ] && [ "$(cat "$work/$1")" = "$(cat "$2")" ]; then return 0; fi
+		mv -f "$work/$1" "$2"
+	else
+		rm -f "$2"
+	fi
+}
+
+companion_cleanup() {
+	trap '' INT TERM HUP
+	keep=0
+	if [ "$pending" = 1 ]; then
+		companion_restore binary "$bin" || keep=1
+		companion_restore receipt "$stamp" || keep=1
+	fi
+	[ -z "$stage" ] || rm -f "$stage"
+	[ -z "$marker" ] || rm -f "$marker"
+	if [ "$keep" = 1 ]; then
+		echo "Rollback incomplete. Recovery files retained in $work" >&2
+	else
+		rm -rf "$work"
+	fi
+	rmdir "$lock"
+}
+
 transport_companion() (
 	set -e
 	umask 077
-	transport_bundle
+	if [ "$1" = repair ]; then maintenance_lock || exit 1; fi
+	transport_bundle || exit 1
 	kind=${2:-psi}
 	if [ "$kind" = tor ]; then
 		name=lyrebird
@@ -2101,30 +2163,32 @@ transport_companion() (
 	echo 'Companion missing or different.'
 	[ "$1" = repair ] || exit 0
 	transport_stopped "$kind" || exit 1
-	[ ! -L "$bin" ] && [ ! -L /usr/bin/pt ] && [ ! -d "$bin" ] || exit 1
-	if [ -e "$bin" ]; then
-		[ -f "$stamp" ] && [ "$(cat "$stamp")" = "$(sha256sum "$bin")" ] ||
-			{ echo 'Refusing to overwrite an unmanaged binary.'; exit 1; }
-	fi
-	work=$(mktemp -d /tmp/aether-pt-update.XXXXXX)
+	companion_owned || exit 1
+	work=$(mktemp -d /tmp/aether-pt-update.XXXXXX) || exit 1
 	stage=''
 	marker=''
-	trap 'rm -rf "$work"; [ -z "$stage" ] || rm -f "$stage"; [ -z "$marker" ] || rm -f "$marker"' EXIT
-	trap 'exit 1' INT TERM HUP
+	pending=0
+	trap 'companion_cleanup' EXIT
 	url="https://github.com/CluvexStudio/Aether/releases/download/v$bundle_version/aether-linux-$bundle_arch-musl.tar.gz"
-	curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 60 -o "$work/bundle" "$url"
+	curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 60 -o "$work/bundle" "$url" || exit 1
 	[ "$(sha256sum "$work/bundle" | cut -d' ' -f1)" = "$archive_hash" ] || { echo 'Archive checksum mismatch'; exit 1; }
-	mkdir -p /usr/bin/pt
-	stage=$(mktemp /usr/bin/pt/.aether-pt.XXXXXX)
-	tar -xzOf "$work/bundle" "pt/$name" >"$stage"
+	mkdir -p /usr/bin/pt || exit 1
+	stage=$(mktemp /usr/bin/pt/.aether-pt.XXXXXX) || exit 1
+	tar -xzOf "$work/bundle" "pt/$name" >"$stage" || exit 1
 	[ "$(sha256sum "$stage" | cut -d' ' -f1)" = "$binary_hash" ] || { echo 'Binary checksum mismatch'; exit 1; }
-	chmod 755 "$stage"
-	marker=$(mktemp /usr/share/aether/.aether-pt.XXXXXX)
-	printf '%s  %s\n' "$binary_hash" "$bin" >"$marker"
+	chmod 755 "$stage" || exit 1
+	marker=$(mktemp /usr/share/aether/.aether-pt.XXXXXX) || exit 1
+	printf '%s  %s\n' "$binary_hash" "$bin" >"$marker" || exit 1
 	transport_stopped "$kind" || exit 1
 	[ "$(core_version)" = "$bundle_version" ] || exit 1
-	mv -f "$stage" "$bin"
-	mv -f "$marker" "$stamp"
+	companion_owned || exit 1
+	if [ -f "$bin" ]; then cp -p "$bin" "$work/binary" || exit 1; fi
+	if [ -f "$stamp" ]; then cp -p "$stamp" "$work/receipt" || exit 1; fi
+	companion_owned || exit 1
+	pending=1
+	mv -f "$stage" "$bin" || exit 1
+	mv -f "$marker" "$stamp" || exit 1
+	pending=0
 	echo "Matching $name installed. No services restarted."
 )
 
@@ -2160,6 +2224,7 @@ tor_inspect() (
 )
 
 tor_clean() (
+	maintenance_lock || exit 1
 	transport_stopped tor || exit 1
 	root=/etc/aether/aether-tor
 	path=$(uci_get config_path)

@@ -1973,6 +1973,7 @@ return view.extend({
 				o.default = 'off';
 
 				o = s.taboption('tor_connection', form.Value, 'tor_bind', 'Tor SOCKS5 Listen Address');
+				o.retain = true;
 				o.default = '127.0.0.1:1820';
 				o.datatype = 'ipaddrport(1)';
 				o.depends('tor_mode', 'tunnel');
@@ -2085,6 +2086,7 @@ return view.extend({
 				o.default = 'off';
 
 				o = s.taboption('connection', form.Value, 'psiphon_bind', 'Psiphon SOCKS5 Listen Address');
+				o.retain = true;
 				o.default = '127.0.0.1:1821';
 				o.datatype = 'ipaddrport(1)';
 				o.depends('psiphon_mode', 'tunnel');

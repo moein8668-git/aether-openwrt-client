@@ -13,13 +13,13 @@ L.require('view.aether');</script></body></html>`;
 (async () => {
  const browser = await chromium.launch({executablePath:process.env.CHROMIUM || '/usr/bin/chromium',args:['--no-sandbox']});
  try {
-  for (const version of ['2.4.0','2.5.0']) for (const scenario of ['routes','normal','joint']) {
-   const routes=scenario==='routes', editTor=scenario==='joint';
+  for (const version of ['2.4.0','2.5.0']) for (const scenario of ['routes','torRoutes','normal','joint']) {
+   const routes=scenario.endsWith('outes'), editTor=scenario==='joint';
    const page = await browser.newPage();
    const errors = [];
    page.on('pageerror', e => errors.push(e.stack));
    page.on('console', m => { if (m.type()==='error') errors.push(m.text()); });
-   const config = {'.name':'main','.type':'aether','.index':0,psiphon_mode:'tunnel',tor_mode:'tunnel',tor_dir:'/private/tor',tor_bind:'127.0.0.1:1911',protocol:'masque',command_mode:'generated',psiphon_cdn_ips:'1.1.1.1',psiphon_cdn_sni:'edge.example'};
+   const config = {'.name':'main','.type':'aether','.index':0,psiphon_mode:'tunnel',tor_mode:'tunnel',tor_dir:'/private/tor',psiphon_bind:'127.0.0.1:1912',tor_bind:'127.0.0.1:1911',protocol:'masque',command_mode:'generated',psiphon_cdn_ips:'1.1.1.1',psiphon_cdn_sni:'edge.example'};
    const calls = [], writes = [], removals = [];
    function reply(q) {
     const [,object,method,args] = q.params || [];
@@ -53,7 +53,7 @@ L.require('view.aether');</script></body></html>`;
     page.setDefaultTimeout(4000);
     const tab = text=>page.getByText(text,{exact:true}).click();
     if (routes) {
-     for (const carrier of ['Tor','Psiphon']) for (const wg of [false,true]) {
+     for (const carrier of (scenario==='torRoutes' ? ['Psiphon','Tor'] : ['Tor','Psiphon'])) for (const wg of [false,true]) {
       const label = carrier + ' → MASQUE (H2)' + (wg ? ' → WARP (WireGuard)' : '');
       await tab(label);
       const read = key => page.locator('[data-field="cbid.aether.main.'+key+'"] select').inputValue();
@@ -65,7 +65,12 @@ L.require('view.aether');</script></body></html>`;
      }
      await page.getByRole('button',{name:'Save',exact:true}).click();
      await page.waitForFunction(() => !document.querySelector('.spinning'), null, {timeout:2000});
-     assert(writes.some(w=>w.tor_mode==='off' && w.psiphon_mode==='reverse' && w.protocol==='gool' && w.http2_mode==='1'));
+     const torLast = scenario==='torRoutes';
+     assert(writes.some(w=>w[torLast?'psiphon_mode':'tor_mode']==='off' && w[torLast?'tor_mode':'psiphon_mode']==='reverse' && w.protocol==='gool' && w.http2_mode==='1'));
+     for (const key of ['tor_bind','psiphon_bind']) {
+      assert(!removals.includes(key), key+' deleted on save');
+      assert(writes.every(w=>!(key in w) || w[key]===config[key]),key+' overwritten');
+     }
      assert.deepStrictEqual(errors,[]);
      console.log(version, 'four presets and save passed');
      await page.close();

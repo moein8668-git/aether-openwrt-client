@@ -403,12 +403,39 @@ valid_carriers() {
 	return 0
 }
 
+# Expand validated IPv6 addresses for comparison, preserving the original
+# spelling for the core. Keep [::] as the dual-stack wildcard sentinel.
+listener_host_key() {
+	case "$1" in
+		*:*) ;;
+		*) printf '%s\n' "$1"; return ;;
+	esac
+	printf '%s\n' "$1" | awk '{
+		gsub(/[][]/, "")
+		if (index($0, ".")) {
+			tail = $0
+			sub(/^.*:/, "", tail)
+			split(tail, octet, /[.]/)
+			sub(/[^:]+$/, sprintf("%x:%x", octet[1]*256+octet[2], octet[3]*256+octet[4]))
+		}
+		split(tolower($0), parts, /::/)
+		n = split(parts[1], left, ":")
+		m = split(parts[2], right, ":")
+		for (i=1; i<=8; i++) {
+			word = i<=n ? left[i] : (i>8-m ? right[i-8+m] : "")
+			sub(/^0+/, "", word)
+			key = key (i>1 ? ":" : "") (word=="" ? "0" : word)
+		}
+		print key=="0:0:0:0:0:0:0:0" ? "[::]" : "[" key "]"
+	}'
+}
+
 valid_listeners() {
 	local addr host port other ip seen=''
 	for addr in "$@"; do
 		[ -n "$addr" ] || continue
 		valid_listener "$addr" || return 1
-		host="${addr%:*}"
+		host=$(listener_host_key "${addr%:*}") || return 1
 		port="${addr##*:}"
 		for other in $seen; do
 			[ "$port" -eq "${other##*:}" ] || continue
@@ -420,7 +447,7 @@ valid_listeners() {
 				0.0.0.0,*|*,0.0.0.0) return 1 ;;
 			esac
 		done
-		seen="$seen $addr"
+		seen="$seen $host:$port"
 	done
 	return 0
 }

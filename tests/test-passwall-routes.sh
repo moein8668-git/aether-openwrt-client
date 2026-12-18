@@ -79,4 +79,16 @@ do_passwall_add_node
 set_pw node=aether_node
 if do_passwall_localhost on; then echo 'Allowed a direct router loop'; exit 1; fi
 [ "$(pw_global_get localhost_proxy)" = 0 ]
+$UCI rename passwall2.aether_node=renamed
+$UCI set passwall2.renamed.remarks=local
+$UCI commit passwall2
+set_pw enabled=0
+set_pw node=renamed
+if do_passwall_localhost on; then echo 'Allowed a renamed router loop'; exit 1; fi
+[ "$(pw_global_get localhost_proxy)" = 0 ]
+$UCI set passwall2.renamed.port=1999
+$UCI commit passwall2
+do_passwall_localhost on
+[ "$(pw_global_get localhost_proxy)" = 1 ]
+do_passwall_localhost off
 echo 'Passwall2 UCI routes, port collisions, duplicate protection and manual IPv6 passed'

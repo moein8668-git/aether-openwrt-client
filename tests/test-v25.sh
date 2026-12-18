@@ -21,7 +21,7 @@ procd_set_param() { printf '%s ' "$@"; }
 procd_append_param() { shift; printf '%s ' "$@"; }
 if ! command -v validate_data >/dev/null; then
 	validate_data() {
-		case "$1:$2" in ip4addr:127.0.0.1|ip4addr:0.0.0.0|ip6addr:::1|ip6addr:64:ff9b::) return 0 ;; esac
+		case "$1:$2" in ip4addr:127.0.0.1|ip4addr:0.0.0.0|ip6addr:0:0:0:0:0:0:0:1|ip6addr:0:0:0:0:0:0:0:0|ip6addr:FD00:000a::1|ip6addr:fd00:a::1|ip6addr:::1|ip6addr:64:ff9b::) return 0 ;; esac
 		return 1
 	}
 fi
@@ -70,6 +70,12 @@ run
 has '--h2 '
 lacks --opener
 test_http2_mode=0
+if valid_listeners '[::1]:1820' '[0:0:0:0:0:0:0:1]:1820' ||
+	valid_listeners '[FD00:000a::1]:1820' '[fd00:a::1]:1820' ||
+	valid_listeners '[0:0:0:0:0:0:0:0]:1820' '127.0.0.1:1820'; then
+	echo 'Missed IPv6 listener collision'; exit 1
+fi
+valid_listeners '[::1]:1820' '[0:0:0:0:0:0:0:1]:1821' '[fd00:a::1]:1820' || exit 1
 test_socks_listen='[::1]:65535'
 run
 has '--bind [::1]:65535'

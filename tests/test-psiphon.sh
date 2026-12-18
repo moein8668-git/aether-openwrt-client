@@ -6,7 +6,7 @@ tmpdir=$(mktemp -d)
 trap 'rm -rf "$tmpdir"' EXIT
 . "$ROOT/files/usr/share/aether/validate.sh"
 sed -n '/^transport_bundle()/,/^case "${1:-}" in/p' "$ROOT/files/usr/bin/aether-ctl" |
-	sed -e '$d' -e "s|/etc/aether|$tmpdir/etc/aether|g" -e "s|/usr/bin/pt|$tmpdir/pt|g" \
+	sed -e '$d' -e "s|/var/run/aether-maintenance.lock|$tmpdir/lock|g" -e "s|/etc/aether|$tmpdir/etc/aether|g" -e "s|/usr/bin/pt|$tmpdir/pt|g" \
 		-e "s|/usr/share/aether|$tmpdir/share|g" -e 's|/etc/init.d/aether running|false|' >"$tmpdir/functions"
 . "$tmpdir/functions"
 fail() { echo "Failed: $*" >&2; exit 1; }
@@ -43,6 +43,57 @@ archive="$tmpdir/bad"
 echo bad >"$archive"
 if (set -e; transport_companion repair) >"$tmpdir/out" 2>&1; then fail 'bad checksum'; fi
 [ ! -e "$tmpdir/pt/psiphon-tunnel-core" ]
+# Real staging and checksums with a local release fixture.
+(
+	set -e
+	mkdir -p "$tmpdir/new/pt"
+	name=psiphon-tunnel-core
+	bin="$tmpdir/pt/$name"
+	stamp="$tmpdir/share/$name.sha256"
+	echo new >"$tmpdir/new/pt/$name"
+	archive="$tmpdir/test.tar.gz"
+	tar -czf "$archive" -C "$tmpdir/new" "pt/$name"
+	transport_bundle() {
+		bundle_arch=x86_64
+		bundle_version=$version
+		archive_hash=$(sha256sum "$archive" | cut -d' ' -f1)
+		binary_hash=$(sha256sum "$tmpdir/new/pt/$name" | cut -d' ' -f1)
+	}
+	mv() {
+		if [ "$3" = "$stamp" ]; then
+			[ "$(cat "$bin")" = new ] && touch "$tmpdir/injected"
+			return 1
+		fi
+		command mv "$@"
+	}
+	if transport_companion repair; then fail 'missing receipt accepted'; fi
+	[ -f "$tmpdir/injected" ] && [ ! -e "$bin" ] && [ ! -e "$stamp" ] || fail 'fresh rollback'
+	rm "$tmpdir/injected"
+	echo old >"$bin"
+	chmod 755 "$bin"
+	sha256sum "$bin" >"$stamp"
+	if transport_companion repair; then fail 'receipt failure ignored'; fi
+	[ -f "$tmpdir/injected" ] && [ -x "$bin" ] && [ "$(cat "$bin")" = old ] &&
+		[ "$(cat "$stamp")" = "$(sha256sum "$bin")" ] || fail 'pair rollback'
+	unset -f mv
+	mkdir "$tmpdir/lock"
+	if transport_companion repair; then fail 'concurrent repair'; fi
+	if tor_clean cache; then fail 'concurrent cache maintenance'; fi
+	rmdir "$tmpdir/lock"
+	(
+		curl() {
+			while [ "$1" != -o ]; do shift; done
+			cp "$archive" "$2"
+			echo operator >"$bin"
+		}
+		if transport_companion repair; then fail 'ownership change ignored'; fi
+		[ "$(cat "$bin")" = operator ] || fail 'operator binary lost'
+	)
+	rm -f "$bin" "$stamp"
+	transport_companion repair
+	[ "$(cat "$bin")" = new ] && [ "$(cat "$stamp")" = "$(sha256sum "$bin")" ] || fail 'retry'
+	rm "$bin" "$stamp"
+)
 for archive in "$@"; do
 	version=$(basename "$archive" .tar.gz)
 	transport_companion repair
