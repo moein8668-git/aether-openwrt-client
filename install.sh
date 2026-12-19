@@ -397,6 +397,15 @@ stage_file "www/luci-static/resources/view/aether.js" 644 || {
     exit 1
 }
 
+# Share the CLI maintenance lock from the first snapshot through rollback.
+lock=/var/run/aether-maintenance.lock
+mkdir "$lock" 2>/dev/null || { error "Cannot acquire Aether maintenance lock."; exit 1; }
+cleanup_install() {
+    rmdir "$lock"
+    rm -rf "$TMP_DIR"
+}
+trap cleanup_install EXIT
+
 # Snapshot only files this release can replace, before stopping the service.
 # Keep the private backup if a rollback itself fails.
 backup="$TMP_DIR/previous"
@@ -451,6 +460,7 @@ rollback() {
             /etc/init.d/aether start || error "Previous service failed to start"
         fi
     fi
+    rmdir "$lock"
 }
 trap rollback EXIT
 # --- Stop previous instance before replacing its binary ---
@@ -565,7 +575,7 @@ install_staged "usr/share/luci/menu.d/luci-app-aether.json" 644 &&
 install_staged "www/luci-static/resources/view/aether.js" 644 || exit 1
 
 # All required files are now installed. A network startup failure must not undo the update.
-trap 'rm -rf "$TMP_DIR"' EXIT
+trap cleanup_install EXIT
 
 if [ -n "$LICENSES_DIR" ] && [ -d "$LICENSES_DIR" ]; then
     rm -rf /usr/share/aether/LICENSES 2>/dev/null

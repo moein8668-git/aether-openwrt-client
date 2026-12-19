@@ -43,6 +43,11 @@ echo " Purge: $([ "$PURGE" -eq 1 ] && echo yes || echo no)"
 echo "========================================="
 echo ""
 
+lock=/var/run/aether-maintenance.lock
+mkdir "$lock" 2>/dev/null || { error "Cannot acquire Aether maintenance lock."; exit 1; }
+trap 'rmdir "$lock"' EXIT
+trap 'exit 1' HUP INT TERM
+
 info "Stopping Aether..."
 /etc/init.d/aether stop 2>/dev/null || true
 /etc/init.d/aether disable 2>/dev/null || true

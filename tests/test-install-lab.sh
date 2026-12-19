@@ -7,7 +7,7 @@ d=$(mktemp -d /tmp/aether-install-test.XXXXXX)
 trap 'rm -rf "$d"' EXIT
 trap 'exit 1' HUP INT TERM
 cd "$d"
-mkdir -p bin lib usr/lib usr/bin etc/init.d etc/config etc/ssl/certs sbin tmp dev proc root core/pt
+mkdir -p bin lib usr/lib usr/bin etc/init.d etc/config etc/ssl/certs sbin tmp dev proc root core/pt var/run
 cp /bin/busybox bin/
 cp -a /lib/*.so* lib/
 cp -a /usr/lib/*.so* usr/lib/
@@ -94,10 +94,19 @@ uci revert aether
 test "$(uci get aether.main.socks_listen)" = 127.0.0.1:29999
 echo '# previous release' >> /usr/bin/aether-ctl
 sha256sum /usr/bin/aether /usr/bin/aether-ctl /usr/bin/aether-watchdog /etc/config/aether /etc/aether/aether.toml > /before
+lock=/var/run/aether-maintenance.lock
+mkdir "$lock"
+if sh /setup.sh --client main --non-interactive --no-curl; then exit 1; fi
+test -d "$lock"
+if sh /setup.sh --uninstall --purge; then exit 1; fi
+rmdir "$lock"
+sha256sum -c /before
+echo 'Concurrent installer and purge refusal passed'
 mv /bin/cp-test /bin/cp
 touch /fail-copy
 if sh /setup.sh --client main --non-interactive --no-curl --force-config; then exit 1; fi
 test ! -e /fail-copy
+test ! -d "$lock"
 sha256sum -c /before
 echo 'Rollback passed'
 aether-ctl set handshake_via socks5://demo:fixture@127.0.0.1:1080
