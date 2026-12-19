@@ -426,7 +426,16 @@ listener_host_key() {
 			sub(/^0+/, "", word)
 			key = key (i>1 ? ":" : "") (word=="" ? "0" : word)
 		}
-		print key=="0:0:0:0:0:0:0:0" ? "[::]" : "[" key "]"
+		# IPv4-mapped sockets share the IPv4 port space.
+		if (key ~ /^0:0:0:0:0:ffff:/) {
+			split(key, words, ":")
+			for (i=7; i<=8; i++) {
+				value = 0
+				for (j=1; j<=length(words[i]); j++)
+					value = value*16 + index("0123456789abcdef", substr(words[i],j,1)) - 1
+				printf "%d.%d%s", int(value/256), value%256, (i==7 ? "." : "\n")
+			}
+		} else print key=="0:0:0:0:0:0:0:0" ? "[::]" : "[" key "]"
 	}'
 }
 
