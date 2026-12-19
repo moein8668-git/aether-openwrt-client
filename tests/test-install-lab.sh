@@ -12,6 +12,7 @@ cp /bin/busybox bin/
 cp -a /lib/*.so* lib/
 cp -a /usr/lib/*.so* usr/lib/
 cp /sbin/uci sbin/
+cp /sbin/validate_data sbin/
 cp /usr/bin/jsonfilter usr/bin/
 cp /etc/ssl/certs/ca-certificates.crt etc/ssl/certs/
 for a in sh date touch mkdir rm cp cat ls dirname readlink head tail sed grep sort tr tar chmod awk mv mktemp sha256sum find uname id sleep cut rmdir cmp; do
@@ -62,6 +63,14 @@ sh /setup.sh --client v0.12.0 --non-interactive --no-curl
 test -x /usr/bin/aether-ctl
 /usr/bin/aether --version | grep '2\.5\.0'
 test -x /usr/bin/pt/extra-transport
+sed 's|^PROG=.*|PROG=/tmp/version24|' /usr/bin/aether-ctl >/tmp/ctl24
+printf '#!/bin/sh\necho aether 2.4.0\n' >/tmp/version24
+chmod +x /tmp/version24
+sh /tmp/ctl24 set custom_command '--masque --tor-reverse'
+if sh /tmp/ctl24 set custom_command '--tor-reverse --psiphon-reverse'; then exit 1; fi
+test "$(uci get aether.main.custom_command)" = '--masque --tor-reverse'
+sh /tmp/ctl24 set custom_command auto
+echo '2.4 CLI preserves the previous command on validation failure'
 echo 'device_id="fixture"' > /etc/aether/aether.toml
 echo other > /usr/bin/pt/unowned
 uci set aether.main.socks_listen=127.0.0.1:29999

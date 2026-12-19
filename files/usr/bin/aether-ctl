@@ -1515,8 +1515,8 @@ do_set() {
 		command_mode)
 			case "$value" in generated|manual) ;; *) log_err "Invalid command_mode: use generated/manual"; return 1 ;; esac ;;
 		custom_command)
-			if core_supports_v25 "$installed_version" && ! valid_manual_transport "$value"; then
-				log_err "Check manual --bind or use generated mode for an authenticated handshake proxy"
+			if core_supports_v24 "$installed_version" && ! valid_manual_transport "$value"; then
+				log_err "Check manual carrier modes and --bind or use generated mode for an authenticated handshake proxy"
 				return 1
 			fi
 			case "$value" in auto) value="" ;; esac ;;
