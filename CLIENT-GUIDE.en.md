@@ -1,6 +1,6 @@
 # Aether OpenWrt Client Guide
 
-## Core 2.5 settings in client 0.12
+## Core 2.5 settings in client 0.13
 
 For an authenticated proxy, use `aether-ctl set handshake_via` with the URL on the router. The CLI stores the URL in `/etc/aether/handshake-via` with mode 0600. LuCI sees only `private`. Clear the stored URL with `aether-ctl set handshake_via auto`. Avoid putting credentials in manual arguments or shell history.
 
@@ -126,6 +126,19 @@ off by default because organization filtering and logging are opt-in.
 Interactive email-code enrollment should be performed with the Aether core
 directly from an interactive terminal, not from the boot service.
 
+## Quick routes with Tor or Psiphon first
+
+In generated mode on core 2.4 or 2.5, open Basic Settings → Quick routes. Clear Handshake Via and Upstream Proxy first. Choose a route, review the form and click Save & Apply. The buttons set existing fields. They do not start a second service. Each sets HTTP/2 and disables the other carrier while retaining its saved settings.
+
+| Network order | Protocol | Reverse carrier |
+| --- | --- | --- |
+| Tor → MASQUE over HTTP/2 | MASQUE | Tor |
+| Tor → MASQUE over HTTP/2 → WARP WireGuard | modern gool | Tor |
+| Psiphon → MASQUE over HTTP/2 | MASQUE | Psiphon |
+| Psiphon → MASQUE over HTTP/2 → WARP WireGuard | modern gool | Psiphon |
+
+Both carriers supply TCP streams. WireGuard needs UDP, so the WireGuard presets use a MASQUE outer hop. Direct WireGuard and classic gool are incompatible with reverse mode. To return to a direct connection, set both modes to Off and review the protocol and HTTP/2 settings.
+
 ## Passwall2 Integration
 
 If you run Passwall 2 to transparently proxy LAN clients through Aether, the
@@ -141,13 +154,9 @@ aether-ctl passwall add-node          # create the one canonical node: aether_no
 
 Behavior:
 
-- `status` inspects every loopback SOCKS node whose section name or remarks
-  mention "aether". An exact address/port match with Aether's listener is
-  reported as configured; anything else is reported as a conflict.
-- Disabling Localhost Proxy prevents a routing loop: while it is enabled,
-  Passwall2 intercepts the Aether core's own handshake traffic and the tunnel
-  never comes up. When Passwall2's global switch is on, the change restarts it
-  automatically.
+- Save Aether first, then refresh Passwall2 status. Use the main SOCKS listener (default 127.0.0.1:1819 locally) as the final output. The Tor and Psiphon side ports bypass WARP. In manual mode the integration reads the primary bind from the command.
+- Status shows the selected global node, matching SOCKS endpoints and conflicting Aether nodes. Node creation is blocked if router-local proxying is on, a listener overlaps the global SOCKS port, or the upstream points back at that local port. Resolve the warning before selecting Aether. Disabling localhost proxy affects all router-originated traffic and restarts Passwall2 if enabled. It is never changed by a route button.
+- Select the created node in Passwall2 or a shunt rule and apply. Check the actual route from a LAN device. Custom firewall and ACL rules can still create a loop. A listening port alone does not confirm that WARP is ready.
 - `add-node` creates exactly one node named `aether_node` (Xray, socks,
   raw transport) pointing at Aether's current listen address. It never creates
   a second entry.
@@ -155,6 +164,24 @@ Behavior:
   nothing is changed: the CLI and LuCI print repair instructions instead
   (edit that node's Address/Port under Services -> Passwall2 -> Nodes, or
   delete it and run `add-node` again).
+
+### Live check with an OpenWrt LAN client
+
+Use an isolated test client without another VPN. Repeat for each quick route on each core. Wait for the selected carrier and tunnel to connect. On the router, substitute the actual SOCKS bind. These checks assume curl with SOCKS support and the Passwall2 nftables backend.
+
+```sh
+aether-ctl passwall status
+nft list table inet passwall2
+curl -q -fsS --max-time 60 --noproxy '' --proxy socks5h://127.0.0.1:1819 https://www.cloudflare.com/cdn-cgi/trace | grep '^warp='
+```
+
+From the LAN client covered by the Aether ACL, run this without an explicit proxy. The request contacts Cloudflare and prints only the WARP field.
+
+```sh
+curl -q -fsS --max-time 60 --noproxy '*' https://www.cloudflare.com/cdn-cgi/trace | grep '^warp='
+```
+
+Expect `warp=on` or `warp=plus` on both probes. Verify the matching Passwall2 rule counter increases or correlate a fresh Xray access log entry with the test client and destination. The WARP field alone cannot identify the carrier. Check Aether logs for the selected route. If only the router succeeds, check LAN ACLs, IPv6 and bypass rules. On an isolated fail-closed test network, stop Aether briefly and repeat the LAN check. Any successful response indicates another path. Restore Aether and confirm recovery. Never interrupt a tunnel used for management.
 
 ## Performance Profile (core v1.8+)
 
@@ -413,7 +440,7 @@ setup=$(wget -qO- https://raw.githubusercontent.com/moein8668-git/aether-openwrt
 
 Select the client by number or tag. Enter selects main. To preview a client without installing, use `aether-ctl update --client v0.10.0 --check`. Back up before downgrading. Old releases use their own defaults and migration rules.
 
-The v0.12 installer lists up to five newest stable core releases from v1.5.0 onward
+The v0.13 installer lists up to five newest stable core releases from v1.5.0 onward
 and defaults to v2.5.0. For automation use `--non-interactive`; add
 `--version vX.Y.Z` to choose a valid published release from v1.5.0 onward.
 `aether-ctl update` uses the same client picker. Add `--client main` to skip it.
@@ -446,19 +473,27 @@ Use `--purge` only when you also want to delete `/etc/config/aether` and
 
 ## Troubleshooting
 
-- Check service state: `aether-ctl status`.
-- Read recent logs: `aether-ctl log 100`.
-- Test through the tunnel: `aether-ctl test google.com`.
-- Check the exit: `aether-ctl check-ip`; for Tor: `aether-ctl check-tor`;
-  for Psiphon: `aether-ctl check-psiphon`.
-- If the service is running but traffic fails, wait for the watchdog or use
-  `aether-ctl restart`.
+### Diagnosing a timeout
+
+1. On the router, run `aether-ctl status` and `aether-ctl log 100`. The `running` state confirms that the process exists. During `starting`, SOCKS may queue requests until the tunnel is ready. Tor bootstrap can take several minutes.
+2. Before readiness, `Last network error` may show a hint from the current process. A single failed attempt can coexist with a working alternative route.
+
+| Hint | What to check |
+| --- | --- |
+| `Network unreachable` | Check WAN status, `ip -4 route show` and `ip -6 route show`. If policy routing is enabled, inspect the applicable table and router output rules. |
+| `DNS or UDP route unreachable` | Check whether the router can reach its configured resolver and send UDP. Changing resolvers alone cannot restore a missing route. |
+
+3. For reverse routes, run `aether-ctl check-tor` or `aether-ctl check-psiphon` for the selected carrier. These use side ports. Once ready, test the final exit with `aether-ctl check-ip` and `aether-ctl test google.com`. If only the side port succeeds, check MASQUE registration and validation logs and, for modern gool, the inner WireGuard stage.
+4. If the main exit works on the router but LAN traffic fails, follow the [LAN check](#live-check-with-an-openwrt-lan-client). Redact IP addresses, bridge details and private identifiers before sharing logs.
+
+The watchdog and the SOCKS checks above ignore `.curlrc` and `NO_PROXY`. With the default `watchdog_wait_ready=1`, do not rely on automatic recovery during initial bootstrap.
+
+### Other issues
+
 - Tor listening on `:1820` but never connecting: look for `problem with
   filesystem permissions` in the log. Check the ownership and permissions
   of Tor's state directory and its parents. Bootstrap can take several minutes.
-- Manual command mode: the core runs exactly your arguments — a missing
-  `--tor` means no Tor even with `tor_mode=tunnel` set, and a pasted binary
-  path is stripped, not duplicated. Pasting the full shown command used to
+- In manual mode, include the desired Tor flag in the command. The core ignores `tor_mode` here. Use `--tor-reverse` for a reverse route. The client strips a leading binary path. Pasting the full shown command used to
   crash-loop the core (fixed: leading `/usr/bin/aether(-run)` is dropped).
 - `aether-ctl test <host>` printing the help page means the installed
   `aether-ctl` predates the `test` dispatch (update the client files); the
@@ -468,3 +503,28 @@ Use `--purge` only when you also want to delete `/etc/config/aether` and
   CBIAbstractValue` means a cached page referencing a widget your form.js
   lacks — hard-refresh (`Ctrl+F5`).
 - If LuCI is stale, use a private window or a fresh browser before reinstalling.
+
+## Combining Tor and Psiphon
+
+Both can run through WARP. One can carry WARP in reverse while the other runs inside it. Reverse needs MASQUE, MIM or modern gool. Clear Handshake Via first. For either **only** mode, turn the other service off. Use the main SOCKS address and the chosen service’s HTTP address. The WARP HTTP listener is inactive. Choose distinct ports for wildcard and loopback listeners.
+
+On core 2.4 and 2.5, LuCI can override Tor transport paths, Psiphon fronting lists, server entries and configuration. Use trusted executable paths only. Advanced core settings include tunnel DNS, socket marking, routing rules and separate identity paths. Direct rules bypass WARP. Keep private identity files backed up. Scan switches override saved endpoints without erasing them.
+
+Keep **Skip certificate root checks** off. It weakens verification of sign-in and downloads. Generated commands omit this switch on 2.4. Clear it before downgrading so it cannot reactivate on upgrade. Review manual arguments separately before changing versions.
+
+### Psiphon tabs on Aether 2.4 and 2.5
+
+- **Dashboard** shows recent messages for the current Aether PID. Time since ready and available countries require matching log entries. Check exit IP on demand to send a Cloudflare trace request through Psiphon. The displayed time includes the HTTP request.
+- **Connection** offers region suggestions plus manual two-letter codes. Use Automatic with CDN fronting. QUIC needs a direct connection. TLS and SSH are also available when WARP carries Psiphon.
+- **CDN** tests explicit IPv4 edges directly using the first configured SNI. The optional startup check contacts up to four edges concurrently and keeps all of them even after a timeout. Manual tests accept up to 16. These requests bypass the tunnel and reveal the router's network address to the edge. TLS success alone does not verify a working tunnel.
+- **Advanced** can set Psiphon bootstrap DNS and increase parallel workers from 10 to 16. This is a worker setting, since the bundled client has no BeastMode key. These settings or an explicit transport disable dynamic tactics. Leave them at defaults with custom JSON or a regional Handshake Via. DNS does not enforce LAN routing or prevent leaks.
+- **Diagnostics** includes process-specific logs. Stop Aether manually before clearing the default Psiphon server database or replacing its companion. Clearing the database also discards cached tactics and server affinity. Keep a backup when offline. Custom paths are excluded. Repair downloads the exact release matching the installed core (2.4.0 or 2.5.0 on x86_64, aarch64 or armv7), verifies both the archive and executable, and replaces only the managed Psiphon binary. Ensure sufficient temporary and flash storage. If LuCI times out, run `aether-ctl psi-check` to verify the result. The CLI also supports `psi-repair` and `psi-cache`.
+
+### Tor tabs on Aether 2.4 and 2.5
+
+- **Dashboard** reads bootstrap progress, stage and time since readiness from recent logs for the current process. A missing log entry means the stage is unknown. The Tor Project can confirm the exit. Cloudflare reports the IP and country of its own request, which may use a different circuit. Direct IP comparison requires confirmation because it bypasses the Tor proxy.
+- **Connection** controls Tor mode and the additional SOCKS and HTTP listeners. Tor-only uses the main SOCKS address. Use separate ports for Psiphon and Tor.
+- **Bridges** accepts up to 128 unique lines in LuCI. The client checks basic syntax and removes duplicates. Arti performs the final checks. Lines are stored in UCI and may appear in backups. For confidential bridges, leave saved lines disabled and use a private external file. Off overrides both sources. With bridges enabled, saved lines take precedence over an external file. The transport selector filters the saved lines. List first changes file order only. Arti schedules the connections. Plain bridges can use the upstream proxy. Pluggable transports may dial outside WARP. Their names alone do not guarantee binary support.
+- **Smart Connect** exposes automatic fallback timeouts in seconds. Empty values use core defaults. Aether remembers the last successful automatic transport type when trying alternative groups. It may skip fallback inside WARP. To force bridges choose the explicit bridge policy. Manual lists bypass automatic discovery. Inspect the last successful type or forget it while stopped.
+- **Advanced** checks the bundled Lyrebird against the exact core release. A build may identify itself as devel. Verify the checksum before relying on a version string. Stop Aether before installing the matching binary or clearing the directory database. Only managed paths are supported. Tor keys, bridge memory and Psiphon data are preserved.
+- **Diagnostics** checks SOCKS, HTTPS, remote hostname resolution, IPv6 exit reachability, directory permissions and transports. Direct IPv6 comparison is separate and may reveal the router address. These tests cannot establish that all LAN traffic uses Tor. Speed tests request 256 KiB. Use public HTTPS URLs without secrets. Log filtering and clearing affect only the Tor view. Review copied text before sharing.

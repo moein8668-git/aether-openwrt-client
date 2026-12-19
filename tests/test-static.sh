@@ -11,7 +11,7 @@ assert_contains() {
 		{ echo "missing '$text' in $file" >&2; exit 1; }
 }
 
-assert_contains install.sh 'CLIENT_VERSION="v0.12.0"'
+assert_contains install.sh 'CLIENT_VERSION="v0.13.0"'
 assert_contains install.sh 'DEFAULT_VERSION="v2.5.0"'
 assert_contains install.sh '--version'
 assert_contains install.sh '--non-interactive'
@@ -90,7 +90,7 @@ assert_contains files/etc/init.d/aether '--http-proxy'
 assert_contains files/etc/init.d/aether '--startup-secs'
 assert_contains files/etc/init.d/aether '--no-profile-retry'
 assert_contains files/etc/init.d/aether '--upstream'
-assert_contains files/www/luci-static/resources/view/aether.js "AETHER_CLIENT_VERSION = 'v0.12.0'"
+assert_contains files/www/luci-static/resources/view/aether.js "AETHER_CLIENT_VERSION = 'v0.13.0'"
 assert_contains files/www/luci-static/resources/view/aether.js 'aetherCoreSupportsV21'
 assert_contains files/www/luci-static/resources/view/aether.js 'aetherCoreSupportsV16'
 assert_contains files/www/luci-static/resources/view/aether.js 'aetherCoreSupportsV17'
@@ -244,5 +244,7 @@ fi
 sh "$ROOT/tests/test-setup.sh"
 sh "$ROOT/tests/test-safety.sh"
 sh "$ROOT/tests/test-v25.sh"
+sh "$ROOT/tests/test-passwall-routes.sh" || exit 1
+sh "$ROOT/tests/test-psiphon.sh" || exit 1
 sh "$ROOT/tests/test-watchdog.sh"
 echo "static checks passed"

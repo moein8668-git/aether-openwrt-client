@@ -6,7 +6,11 @@ Quick guide: [English client guide](CLIENT-GUIDE.en.md) | [راهنمای فار
 
 # Aether OpenWrt Client
 
-**Client release: v0.12.0**
+**Client release: v0.13.0**
+
+**Quick routes in this branch** — Start with Tor or Psiphon, then use MASQUE over HTTP/2 or modern gool for a WARP WireGuard exit. Passwall2 uses the final SOCKS listener. [Setup and limits](CLIENT-GUIDE.en.md#quick-routes-with-tor-or-psiphon-first)
+
+If a connection times out, start with `aether-ctl status`. The [timeout checklist](CLIENT-GUIDE.en.md#troubleshooting) covers router routes, DNS, tunnel readiness and Passwall2 forwarding.
 
 Review manual commands before upgrading. Core 2.5 interprets `--protocol warp` as WireGuard. See the [client guide](CLIENT-GUIDE.en.md) for HTTP/3 handshake helpers, NAT64 and SNI lists. Roll back with `aether-ctl change-version v2.4.0 --start`.
 
@@ -29,7 +33,7 @@ setup=$(wget -qO- https://raw.githubusercontent.com/moein8668-git/aether-openwrt
 
 Choose the client first. Enter selects `main`. Type a menu number or a release tag to install a published snapshot. The selected installer then asks for the core version. Back up configuration and identities before downgrading. Historical releases use their original installer and safety checks.
 
-The following prompts and defaults apply to client v0.12. Older tags have their own core defaults.
+The following prompts and defaults apply to client v0.13. Older tags have their own core defaults.
 
 - **Aether core version**: the newest stable releases from v1.5.0 onward are
   shown (up to five). Press Enter for the v2.5.0 default, select a listed
@@ -117,7 +121,9 @@ aether-ctl set scan_mode verified         # quiet scan (v2.4+)
 
 ## Updates
 
-Apply or discard pending Aether changes before updating. The v0.12 installer backs up the files it will replace under `/tmp` before stopping the service. A failed file replacement triggers rollback. Allow free RAM for the backup. Keep an independent backup for power loss or forced termination.
+Apply or discard pending Aether changes before updating. The v0.13 installer backs up the files it will replace under `/tmp` before stopping the service. A failed file replacement triggers rollback. Allow free RAM for the backup. Keep an independent backup for power loss or forced termination.
+
+Installation, removal, cache cleanup and transport repair share a lock. Wait for the current operation to finish before retrying. Maintenance stops if the Aether UCI section cannot be loaded. Using `--purge` also removes the generated Tor bridge list and Psiphon profile.
 
 The watchdog resets its failure count and grace period when a replacement tunnel becomes ready, even if the core PID stays the same.
 
@@ -131,7 +137,7 @@ Older CLIs may reject `--client`. Use the one-line installer in that case.
 
 ## Core compatibility
 
-Client release **v0.12.0** supports Aether core **v1.5.0 and newer** and defaults
+Client release **v0.13.0** supports Aether core **v1.5.0 and newer** and defaults
 to **v2.5.0**. The client detects the installed core before starting the
 service and before rendering the LuCI form, then applies the matching
 capability profile:
@@ -210,7 +216,7 @@ After install, open your router web UI -> **Services -> Aether**
 - Real-time live logs (auto-updating every 2 seconds, no manual refresh needed)
 - Pause/Resume log streaming
 - Auto-scroll toggle
-- Clear logs button
+- Clear hides entries in Live Logs until you reload the page. It leaves system logs intact.
 - Passwall2 Integration (below Advanced settings): warning when Passwall2 proxies router-local traffic, one-click disable, one-click creation of a socks node pointing at Aether
 - Full configuration (protocol, scan mode, obfuscation, HTTP/2, etc.)
 

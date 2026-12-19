@@ -43,6 +43,11 @@ echo " Purge: $([ "$PURGE" -eq 1 ] && echo yes || echo no)"
 echo "========================================="
 echo ""
 
+lock=/var/run/aether-maintenance.lock
+mkdir "$lock" 2>/dev/null || { error "Cannot acquire Aether maintenance lock."; exit 1; }
+trap 'rmdir "$lock"' EXIT
+trap 'exit 1' HUP INT TERM
+
 info "Stopping Aether..."
 /etc/init.d/aether stop 2>/dev/null || true
 /etc/init.d/aether disable 2>/dev/null || true
@@ -80,6 +85,15 @@ rm -f /www/luci-static/resources/view/aether.js
 
 if [ "$PURGE" -eq 1 ]; then
     warn "Purging config and identity data..."
+    for path in /var/run/aether-tor/bridges /var/run/aether-psiphon/profile.json; do
+        dir=${path%/*}
+        if [ -L "$dir" ]; then
+            warn "Skipping linked runtime directory $dir"
+            continue
+        fi
+        rm -f "$path"
+        rmdir "$dir" 2>/dev/null || true
+    done
     rm -f /etc/config/aether
     rm -rf /etc/aether
 fi

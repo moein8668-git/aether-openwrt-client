@@ -128,5 +128,87 @@ rejects('padding text', 'aetherCheckTlsPadding', ['abc']);
 rejects('padding empty', 'aetherCheckTlsPadding', ['']);
 rejects('padding space', 'aetherCheckTlsPadding', ['6000 ']);
 
+process.exitCode = (fail === 0 ? 0 : 1);
+
+const carriers = src.slice(src.indexOf('function aetherCheckCarriers'), src.indexOf('function aetherEffectiveProto'));
+const checkPair = new Function(carriers + 'return aetherCheckCarriers;')();
+const modes = ['off', 'tunnel', 'reverse', 'only'];
+for (const tor of modes) {
+	for (const psi of modes) {
+		const legal = tor === 'off' || psi === 'off' ||
+			['reverse:tunnel', 'tunnel:reverse', 'tunnel:tunnel'].includes(tor + ':' + psi);
+		for (const proto of ['masque', 'gool-modern', 'mim', 'wg', 'gool']) {
+			const reverseOK = !['wg', 'gool'].includes(proto) || ![tor, psi].includes('reverse');
+			assert.strictEqual(checkPair(tor, psi, proto) === true, legal && reverseOK, [tor, psi, proto].join(':'));
+			pass++;
+		}
+	}
+}
 console.log('js validator tests: ' + pass + ' passed, ' + fail + ' failed');
-process.exit(fail === 0 ? 0 : 1);
+
+const psiFns = src.slice(src.indexOf('function psiSnapshot'), src.indexOf('function panelAction'));
+const psi = new Function('currentCoreLogs', psiFns + 'return { psiSnapshot, psiTransportError };')(currentCoreLogs);
+const activity = [
+	'aether[30]: psiphon can leave from: DE CA',
+	'aether[31]: psiphon can leave from: US',
+	'aether[30]: Tor started',
+	'aether[30]: [2026-01-02T12:00:00.000Z INFO aether] psiphon is ready; test'
+].join('\n');
+const snap = psi.psiSnapshot(activity, 30, Date.parse('2026-01-02T12:05:00Z'));
+assert.deepStrictEqual(snap.regions, ['DE', 'CA']);
+assert(!snap.logs.includes('Tor') && !snap.logs.includes('US'));
+assert(snap.state.includes('5 min'));
+assert.strictEqual(psi.psiSnapshot(activity, null, Date.now()).logs, '');
+assert.strictEqual(psi.psiTransportError('quic', 'only', 'auto', ''), true);
+assert.notStrictEqual(psi.psiTransportError('quic', 'tunnel', 'auto', ''), true);
+assert.notStrictEqual(psi.psiTransportError('tls', 'only', 'cdn', ''), true);
+console.log('Psiphon activity and transport tests passed');
+
+const torFns = src.slice(src.indexOf('function torLines'), src.indexOf('function psiSnapshot'));
+const {torLines,torSnapshot,torCountry} = new Function('currentCoreLogs', 'validation',
+	torFns + 'return {torLines,torSnapshot,torCountry};')(currentCoreLogs, {
+	parseIPv4: require('net').isIPv4, parseIPv6: require('net').isIPv6
+});
+assert.deepStrictEqual(torLines('Bridge 192.0.2.1:80\n# Test\n192.0.2.1:80\n[2001:db8::1]:443'),
+	['192.0.2.1:80','[2001:db8::1]:443']);
+for (const bad of ['not-a-bridge', 'obfs4 192.0.2.1:443', '192.0.2.1:65536', '256.1.2.3:443', 'webtunnel 192.0.2.1:443 url=http://example.org'])
+	assert.throws(()=>torLines(bad));
+const boot = 'aether[4]: tor reaching the network: 24%: fetching\naether[4]: tor bridge cert=secret\naether[3]: tor is ready';
+const observed = torSnapshot(boot,4,0);
+assert.strictEqual(observed.pct,24);
+assert(!observed.lines.join(' ').includes('secret'));
+assert.strictEqual(torSnapshot(boot+'\naether[4]: tor is ready',4,0).pct,100);
+assert.strictEqual(torCountry('192.0.2.1 DE'),'192.0.2.1 DE 🇩🇪');
+console.log('Tor log, country and bridge validation passed');
+
+// Exercise the actual Live Logs click handlers and polling callback.
+(async function testLiveLogs() {
+	const code = src.slice(src.indexOf('// Pause/resume button'), src.indexOf('// Poll every 2 seconds'));
+	const logContent = { textContent: 'first\nold\n' };
+	const stub = { appendChild() {} };
+	let resolve;
+	const controls = new Function('st', 'logContent', 'E', 'el', 'logSection', 'autoScrollLabel', 'autoScroll', 'document', 'callFileExec',
+		code + '\nreturn { clearBtn, pauseBtn, fetchLatestLogs };'
+	)({ logs: logContent.textContent }, logContent, (_, attrs) => attrs, stub, stub, {}, true, {}, () => new Promise(done => { resolve = done; }));
+	async function poll(stdout, clear) {
+		controls.fetchLatestLogs();
+		if (clear) controls.clearBtn.click();
+		resolve({ stdout });
+		await new Promise(done => setImmediate(done));
+	}
+	await poll('first\nold\n', true);
+	assert.strictEqual(logContent.textContent, '', 'pending poll restored cleared logs');
+	await poll('old\n');
+	assert.strictEqual(logContent.textContent, '');
+	await poll('old\nnew\n');
+	assert.strictEqual(logContent.textContent, 'new\n');
+	controls.pauseBtn.click();
+	controls.clearBtn.click();
+	controls.pauseBtn.click();
+	resolve({ stdout: 'old\nnew\nnew\n' });
+	await new Promise(done => setImmediate(done));
+	assert.strictEqual(logContent.textContent, 'new\n');
+	await poll('rotated\n');
+	assert.strictEqual(logContent.textContent, 'rotated\n');
+	console.log('Live Logs clear, pause, duplicate and rotation checks passed');
+})().catch(err => { console.error(err); process.exitCode = 1; });

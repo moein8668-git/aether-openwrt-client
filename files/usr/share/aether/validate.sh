@@ -176,6 +176,22 @@ manual_opt() {
 	echo "$val"
 }
 
+manual_primary_listener() (
+	set -f
+	local addr
+	addr=$(manual_opt "$1" --bind)
+	[ -n "$addr" ] || addr=$(manual_opt "$1" --socks)
+	echo "${addr:-127.0.0.1:1819}"
+)
+
+local_proxy_address() {
+	case "$1" in
+		0.0.0.0:*) echo "127.0.0.1:${1##*:}" ;;
+		'[::]:'*) echo "[::1]:${1##*:}" ;;
+		*) echo "$1" ;;
+	esac
+}
+
 # A held SOCKS port or the outer MASQUE hop alone does not mean gool is ready.
 warp_protocol() {
 	local args proto
@@ -300,19 +316,36 @@ valid_listener() {
 # Use the same whitespace splitting as the manual launcher, without globbing.
 valid_manual_transport() (
 	set -f
-	local word prev=""
+	local word prev="" tor=off psi=off
+	local bind=127.0.0.1:1819 http='' tb=127.0.0.1:1820 pb=127.0.0.1:1821 th='' ph=''
+	local key value
 	for word in $1; do
-		case "$prev" in
-			--bind|--socks) valid_listener "$word" || return 1 ;;
-			--handshake-via) case "$word" in *@*) return 1 ;; esac ;;
+		case "$word" in
+			--tor|--tor-only|--tor-reverse) tor="${word#--tor-}" ;;
+			--psiphon|--psiphon-only|--psiphon-reverse) psi="${word#--psiphon-}" ;;
 		esac
 		case "$word" in
-			--bind=*|--socks=*) valid_listener "${word#*=}" || return 1 ;;
-			--handshake-via=*@*) return 1 ;;
+			--*=*) key="${word%%=*}"; value="${word#*=}" ;;
+			*) key="$prev"; value="$word" ;;
+		esac
+		case "$key" in
+			--bind|--socks) bind="$value" ;;
+			--http-proxy) http="$value" ;;
+			--tor-bind) tb="$value" ;;
+			--tor-http) th="$value" ;;
+			--psiphon-bind) pb="$value" ;;
+			--psiphon-http) ph="$value" ;;
+			--handshake-via) case "$value" in *@*) return 1 ;; esac ;;
 		esac
 		prev="$word"
 	done
-	case "$prev" in --bind|--socks|--handshake-via) return 1 ;; esac
+	case "$prev" in
+		--bind|--socks|--http-proxy|--tor-bind|--tor-http|--psiphon-bind|--psiphon-http|--handshake-via) return 1 ;;
+	esac
+	valid_carriers "$tor" "$psi" || return 1
+	case "$tor" in off) tb=''; th='' ;; only) tb='' ;; esac
+	case "$psi" in off) pb=''; ph='' ;; only) pb='' ;; esac
+	[ -n "$bind" ] && valid_listeners "$bind" "$http" "$tb" "$th" "$pb" "$ph"
 )
 
 # Authenticated helper URLs must not appear in LuCI's uci.get response.
@@ -359,4 +392,233 @@ valid_v25_option() {
 		nat64:*|masque_sni:*) valid_core_list "$1" "$2" ;;
 		*) return 1 ;;
 	esac
+}
+
+# Only modes return before the other service starts. Reverse has one carrier.
+valid_carriers() {
+	case "${1:-off}:${2:-off}" in
+		off:*|*:off) return 0 ;;
+		only:*|*:only|reverse:reverse) return 1 ;;
+	esac
+	return 0
+}
+
+# Expand validated IPv6 addresses for comparison, preserving the original
+# spelling for the core. Keep [::] as the dual-stack wildcard sentinel.
+listener_host_key() {
+	case "$1" in
+		*:*) ;;
+		*) printf '%s\n' "$1"; return ;;
+	esac
+	printf '%s\n' "$1" | awk '{
+		gsub(/[][]/, "")
+		if (index($0, ".")) {
+			tail = $0
+			sub(/^.*:/, "", tail)
+			split(tail, octet, /[.]/)
+			sub(/[^:]+$/, sprintf("%x:%x", octet[1]*256+octet[2], octet[3]*256+octet[4]))
+		}
+		split(tolower($0), parts, /::/)
+		n = split(parts[1], left, ":")
+		m = split(parts[2], right, ":")
+		for (i=1; i<=8; i++) {
+			word = i<=n ? left[i] : (i>8-m ? right[i-8+m] : "")
+			sub(/^0+/, "", word)
+			key = key (i>1 ? ":" : "") (word=="" ? "0" : word)
+		}
+		# IPv4-mapped sockets share the IPv4 port space.
+		if (key ~ /^0:0:0:0:0:ffff:/) {
+			split(key, words, ":")
+			for (i=7; i<=8; i++) {
+				value = 0
+				for (j=1; j<=length(words[i]); j++)
+					value = value*16 + index("0123456789abcdef", substr(words[i],j,1)) - 1
+				printf "%d.%d%s", int(value/256), value%256, (i==7 ? "." : "\n")
+			}
+		} else print key=="0:0:0:0:0:0:0:0" ? "[::]" : "[" key "]"
+	}'
+}
+
+valid_listeners() {
+	local addr host port other ip seen=''
+	for addr in "$@"; do
+		[ -n "$addr" ] || continue
+		valid_listener "$addr" || return 1
+		host=$(listener_host_key "${addr%:*}") || return 1
+		port="${addr##*:}"
+		for other in $seen; do
+			[ "$port" -eq "${other##*:}" ] || continue
+			ip="${other%:*}"
+			[ "$ip" != "$host" ] || return 1
+			case "$host,$ip" in
+				'[::],'*|*',[::]') return 1 ;;
+				'['*|*',['*) continue ;;
+				0.0.0.0,*|*,0.0.0.0) return 1 ;;
+			esac
+		done
+		seen="$seen $host:$port"
+	done
+	return 0
+}
+
+# Private profile for generated commands only. The core overlays these keys on
+# its built-in JSON, then enforces its own listening ports and state directory.
+PSI_RUNTIME=/var/run/aether-psiphon
+
+psi_ipv4() {
+	printf '%s\n' "$1" | awk -F. '
+		NR != 1 || NF != 4 {bad=1}
+		{for(i=1;i<=4;i++) if($i !~ /^[0-9]+$/ || $i+0>255 || $i ~ /^0[0-9]/) bad=1}
+		END {exit bad}'
+}
+
+psi_profile() {
+	local transport fast dns count=0 rest ip list='' workers='' protocols='' tmp
+	config_get psi_config main psiphon_config ''
+	config_get transport main psiphon_transport auto
+	config_get fast main psiphon_fast 0
+	config_get dns main psiphon_dns ''
+	case "$transport" in
+		auto|'') ;;
+		tls) protocols='"TLS-OSSH","UNFRONTED-MEEK-HTTPS-OSSH"' ;;
+		ssh) protocols='"SSH","OSSH"' ;;
+		quic)
+			if [ "$psiphon_mode" = tunnel ] || [ -n "$upstream_proxy" ]; then
+				settings_error 'Psiphon QUIC requires a direct connection without an upstream or WARP carrier'
+				return 1
+			fi
+			protocols='"QUIC-OSSH"' ;;
+		*) settings_error 'Unknown Psiphon transport'; return 1 ;;
+	esac
+	if [ -n "$protocols" ] && [ "$psiphon_front" = cdn ]; then
+		settings_error 'Use Auto transport with CDN fronting'
+		return 1
+	fi
+	[ "$fast" = 1 ] && workers=',"ConnectionWorkerPoolSize":16,"ConnectionWorkerPoolMaxSize":16'
+	if [ -n "$dns" ]; then
+		case "$dns" in *,) settings_error 'Empty DNS address'; return 1 ;; esac
+		rest="$dns,"
+		while [ -n "$rest" ]; do
+			ip="${rest%%,*}"; rest="${rest#*,}"
+			count=$((count+1))
+			psi_ipv4 "$ip" && [ "$count" -le 6 ] || { settings_error 'Invalid Psiphon DNS list'; return 1; }
+			list="${list}${list:+,}\"$ip\""
+		done
+	fi
+	[ -n "$protocols$workers$list" ] || return 0
+	if [ -n "$psi_config" ]; then
+		settings_error 'Choose either custom Psiphon JSON or managed transport, DNS and worker settings'
+		return 1
+	fi
+	case "$handshake_via" in ??) settings_error 'A regional handshake helper shares the Psiphon profile. Clear managed overrides first.'; return 1 ;; esac
+	[ ! -L "$PSI_RUNTIME" ] && mkdir -p -m 700 "$PSI_RUNTIME" &&
+		[ ! -d "$PSI_RUNTIME/profile.json" ] || return 1
+	tmp=$(mktemp "$PSI_RUNTIME/profile.XXXXXX") || return 1
+	psi_config="$PSI_RUNTIME/profile.json"
+	(
+		printf '{"DisableTactics":true%s' "$workers"
+		if [ -n "$protocols" ]; then printf ',"LimitTunnelProtocols":[%s]' "$protocols"; fi
+		if [ -n "$list" ]; then
+			printf ',"DNSResolverPreferredAlternateServers":[%s],"DNSResolverPreferAlternateServerProbability":1' "$list"
+		fi
+		printf '}\n'
+	) >"$tmp" && mv -f "$tmp" "$psi_config" || { rm -f "$tmp"; return 1; }
+}
+
+# Check only explicitly configured public IPv4 edges. A timeout never changes
+# the candidate list. TLS reachability does not imply a working Psiphon exit.
+psi_edge_check() (
+	local host="$1" ip="$2" elapsed
+	valid_domain "$host" && psi_ipv4 "$ip" || { echo 'Invalid hostname or IPv4'; return 1; }
+	case "$ip" in
+		0.*|10.*|127.*|169.254.*|172.1[6-9].*|172.2?.*|172.3[01].*|192.168.*|192.0.0.*|192.0.2.*|198.51.100.*|203.0.113.*|100.6[4-9].*|100.[789]?.*|100.1[01]?.*|100.12[0-7].*|198.1[89].*|22[4-9].*|23?.*|24?.*|25?.*) echo 'Non-public address'; return 1 ;;
+	esac
+	if elapsed=$(curl -q -sS --noproxy '*' --head --output /dev/null --connect-timeout 2 --max-time 3 \
+		--resolve "$host:443:$ip" --write-out '%{time_appconnect}' "https://$host/" 2>/dev/null); then
+		printf '%s TLS %ss\n' "$ip" "$elapsed"
+	else
+		echo "$ip unreachable or certificate mismatch"
+		return 1
+	fi
+)
+
+psi_precheck() (
+	local host ips ip result count=0
+	config_get host main psiphon_cdn_sni ''
+	config_get ips main psiphon_cdn_ips ''
+	host=${host%%[ ,;]*}
+	[ -n "$host" ] && [ -n "$ips" ] || { logger -t aether 'Psiphon pre-check needs edge IPs and SNI'; exit 0; }
+	set -f
+	for ip in $(printf '%s' "$ips" | tr ',;' '  '); do
+		( result=$(psi_edge_check "$host" "$ip"); logger -t aether "Psiphon pre-check $result" ) &
+		count=$((count+1))
+		[ "$count" -lt 4 ] || break
+	done
+	wait
+)
+
+TOR_RUNTIME=/var/run/aether-tor
+
+# Keep individual bridge lines out of procd arguments. LuCI stores a UCI list.
+tor_collect_line() {
+	printf '%s\n' "$1" >>"$raw_bridges" || bridge_error=1
+}
+
+tor_build_list() (
+	umask 077
+	local raw_bridges tmp bridge_error=0
+	[ ! -L "$TOR_RUNTIME" ] && mkdir -p "$TOR_RUNTIME" || return 1
+	tmp=$(mktemp -d "$TOR_RUNTIME/edit.XXXXXX") || return 1
+	trap 'rm -rf "$tmp"' EXIT
+	raw_bridges="$tmp/raw"
+	: >"$raw_bridges" || return 1
+	config_list_foreach main tor_lines tor_collect_line
+	[ "$bridge_error" = 0 ] || return 1
+	awk -v kind="$tor_kind" -v priority="$tor_priority" '
+		{
+			sub(/^[ \t]+/,""); sub(/^[Bb]ridge[ \t]+/,""); sub(/[ \t\r]+$/,"")
+			if (!length || /^#/) next
+			if (length>2048 || ++count>128 || /[[:cntrl:]]/) exit 1
+			t=($1 ~ /:/ ? "vanilla" : $1)
+			if (t !~ /^(vanilla|obfs4|snowflake|webtunnel|meek_lite)$/) exit 1
+			addr=(t=="vanilla" ? $1 : $2)
+			port=addr; sub(/^.*:/,"",port)
+			if (addr !~ /^([0-9.]+|\[[0-9A-Fa-f:]+\]):[0-9]+$/ || port<1 || port+0>65535) exit 1
+			if (kind!="all" && t!=kind) next
+			if (!seen[$0]++) {
+				if (t==priority) print
+				else rest[++n]=$0
+				valid++
+			}
+		}
+		END { if (!valid) exit 1; for (i=1;i<=n;i++) print rest[i] }
+	' "$raw_bridges" >"$tmp/list" || return 1
+	[ ! -d "$TOR_RUNTIME/bridges" ] && mv -f "$tmp/list" "$TOR_RUNTIME/bridges"
+)
+
+prepare_tor_options() {
+	local manual tor_kind tor_priority key value
+	config_get manual main tor_manual 0
+	if [ "$tor_bridges" = off ]; then
+		# Aether gives a bridge file precedence over --no-tor-bridges.
+		tor_bridge_file=''
+	elif [ "$manual" = 1 ]; then
+		config_get tor_kind main tor_kind all
+		config_get tor_priority main tor_priority none
+		case "$tor_kind" in all|vanilla|obfs4|snowflake|webtunnel|meek_lite) ;; *) return 1 ;; esac
+		case "$tor_priority" in none|vanilla|obfs4|snowflake|webtunnel|meek_lite) ;; *) return 1 ;; esac
+		tor_build_list || { settings_error 'Invalid or empty Tor bridge selection'; return 1; }
+		tor_bridge_file="$TOR_RUNTIME/bridges"
+	fi
+	for key in direct bridge stall; do
+		config_get value main "tor_${key}_secs" ''
+		case "$value" in '') continue ;; *[!0-9]*) return 1 ;; esac
+		[ "$value" -ge 10 ] && [ "$value" -le 1800 ] || { settings_error 'Tor timeouts must be 10-1800 seconds'; return 1; }
+		case "$key" in
+			direct) transport_env="$transport_env AETHER_TOR_DIRECT_SECS=$value" ;;
+			bridge) transport_env="$transport_env AETHER_TOR_BRIDGE_SECS=$value" ;;
+			stall) transport_env="$transport_env AETHER_TOR_STALL_SECS=$value" ;;
+		esac
+	done
+	return 0
 }
