@@ -15,7 +15,7 @@ cp /sbin/uci sbin/
 cp /sbin/validate_data sbin/
 cp /usr/bin/jsonfilter usr/bin/
 cp /etc/ssl/certs/ca-certificates.crt etc/ssl/certs/
-for a in sh date touch mkdir rm cp cat ls dirname readlink head tail sed grep sort tr tar chmod awk mv mktemp sha256sum find uname id sleep cut rmdir cmp; do
+for a in sh date touch mkdir rm cp cat ls dirname readlink head tail sed grep sort tr tar chmod awk mv mktemp sha256sum find uname id sleep cut rmdir cmp ln; do
 	ln -s busybox "bin/$a"
 done
 touch dev/null
@@ -120,7 +120,17 @@ test ! -e /usr/bin/pt/extra-transport
 test -f /usr/bin/pt/unowned
 test -f /etc/config/aether
 grep -q fixture /etc/aether/aether.toml
+mkdir -p /var/run/aether-tor /var/run/aether-psiphon
+touch /var/run/aether-tor/bridges /var/run/aether-tor/keep /var/run/aether-psiphon/profile.json
 sh /setup.sh --uninstall --purge
+test ! -e /var/run/aether-tor/bridges
+test ! -e /var/run/aether-psiphon/profile.json
+test -f /var/run/aether-tor/keep
+mkdir /tmp/unrelated
+touch /tmp/unrelated/profile.json
+ln -s /tmp/unrelated /var/run/aether-psiphon
+sh /setup.sh --uninstall --purge
+test -f /tmp/unrelated/profile.json
 test ! -e /etc/config/aether
 test ! -e /etc/aether
 test -f /usr/bin/pt/unowned

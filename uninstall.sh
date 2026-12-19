@@ -80,6 +80,15 @@ rm -f /www/luci-static/resources/view/aether.js
 
 if [ "$PURGE" -eq 1 ]; then
     warn "Purging config and identity data..."
+    for path in /var/run/aether-tor/bridges /var/run/aether-psiphon/profile.json; do
+        dir=${path%/*}
+        if [ -L "$dir" ]; then
+            warn "Skipping linked runtime directory $dir"
+            continue
+        fi
+        rm -f "$path"
+        rmdir "$dir" 2>/dev/null || true
+    done
     rm -f /etc/config/aether
     rm -rf /etc/aether
 fi
