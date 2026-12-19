@@ -244,5 +244,7 @@ fi
 sh "$ROOT/tests/test-setup.sh"
 sh "$ROOT/tests/test-safety.sh"
 sh "$ROOT/tests/test-v25.sh"
+sh "$ROOT/tests/test-passwall-routes.sh" || exit 1
+sh "$ROOT/tests/test-psiphon.sh" || exit 1
 sh "$ROOT/tests/test-watchdog.sh"
 echo "static checks passed"

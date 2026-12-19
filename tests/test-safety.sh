@@ -37,11 +37,13 @@ PW_CFG=passwall2 PW_NODE=aether_node UCI=mock_uci
 pw_installed() { return 0; }
 pw_global_get() { echo 0; }
 pw_node_sections() { :; }
+pw_route_risk() { :; }
 pw_set_host_port() { PW_AE_HOST=127.0.0.1; PW_AE_PORT=1819; }
 log_err() { :; }
 log_info() { echo success; }
 log_warn() { :; }
 mock_uci() {
+	if [ "$1" = -q ]; then return 1; fi
 	if [ "$1" = changes ]; then
 		if [ "$failure" = pending ]; then echo pending; fi
 		return 0

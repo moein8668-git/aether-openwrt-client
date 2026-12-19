@@ -53,3 +53,37 @@ Fresh registration creates new accounts. An optional second argument supplies a 
 The service harness requires an inactive service and no pending Aether UCI edits. It temporarily replaces the Aether configuration with repository defaults and uses a private identity path. The exit trap restores the original file. A power loss or SIGKILL can bypass this trap. Keep a separate backup. The recovery case pauses only its verified core PID and requires watchdog intervention, a different PID and another successful WARP trace.
 
 In LuCI, verify the reported versions, state, protocol controls, watchdog and Passwall section. Do not save settings during a service test.
+
+### Psiphon integration checks
+
+Pass extracted official x86_64 release directories in 2.4.0, 2.5.0 order. The Python test reuses a temporary state directory across a 2.5 → 2.4 → 2.5 switch. It exercises real Aether and companion startup with a refusing local upstream. Only run where loopback port 1 is unused. Successful startup does not establish internet reachability, Tor bootstrap completion or a working WARP tunnel.
+
+```sh
+python3 tests/test-psiphon-cores.py /tmp/2.4.0 /tmp/2.5.0
+sh tests/test-psiphon.sh /tmp/2.5.0.tar.gz /tmp/2.4.0.tar.gz
+CHROMIUM=/usr/bin/chromium node tests/test-psiphon-luci.js /path/to/luci/modules/luci-base/htdocs/luci-static/resources
+```
+
+The optional maintenance archives must be named after their versions. The test uses temporary paths and never changes installed transports. The browser test requires Playwright, Chromium and LuCI (tested with openwrt-25.12). All router RPC responses are simulated.
+
+The same commands cover Tor and coexistence with Psiphon. The release test also starts Tor with a documentation-only bridge address and checks deduplication and the unchanged Psiphon profile. The browser suite exercises six Tor tabs, diagnostics and both joint and Psiphon-only saves. The archive test checks Lyrebird replacement without modifying the Psiphon executable. Direct IP comparisons are excluded from automatic network checks.
+
+### Passwall2 routes
+
+With OpenWrt UCI on PATH, the static suite exercises all four presets against temporary packages. The optional command below uses the Passwall2 source defaults and starts Xray locally with the SOCKS endpoint read from each generated node. A fixture answers for Aether and then disconnects. No system configuration is edited.
+
+```sh
+XRAY=/path/to/xray sh tests/test-passwall-routes.sh /path/to/luci-app-passwall2/root/usr/share/passwall2/0_default_config
+```
+
+The separate real-core suite covers startup of all four presets on each version. These tests do not apply OpenWrt firewall rules or prove remote connectivity.
+
+### Live route validation, 2026-12-17
+
+The four local Xray round trips and upstream disconnect checks passed again with Passwall2 defaults. Separate Linux probes used Aether 2.4.0 and 2.5.0, each with all four reverse presets, temporary profiles and no refusing upstream. After 15 seconds of startup, all eight HTTPS requests via the primary SOCKS listener timed out at 20 seconds. Tor reported unreachable relay connections and Psiphon reported unreachable UDP DNS. The environment's HTTP proxy could reach Cloudflare, but native carrier connectivity was unavailable. These results cannot establish a client regression or validate transparent forwarding.
+
+OpenWrt with active Passwall2 and a LAN client remains unverified. Follow the [English procedure](../CLIENT-GUIDE.en.md#live-check-with-an-openwrt-lan-client) or [Persian guide](../CLIENT-GUIDE.fa.md). Record the core version, preset, both WARP results, matching firewall or Xray evidence, and recovery outcome. Omit addresses and credentials.
+
+A follow-up removed the startup fixture's test-only CDN address, forced alternate DNS, fast profile and disabled Tor bridges. All eight default-carrier probes still timed out (10 seconds before probing, 20 seconds per request). The host had no IPv4 routes and only loopback IPv6 connectivity. Neither longer client timeouts nor switching to a different public resolver supplies a missing route.
+
+On OpenWrt, run `aether-ctl status` while starting. A network hint refers to the current process and can reflect a failed individual attempt. Check `ip -4 route show`, `ip -6 route show`, WAN state and router-originated DNS and relay access before testing LAN forwarding. A WAN may use policy routing. Do not disable firewall protection to diagnose it. The watchdog and explicit SOCKS checks ignore curl startup files and NO_PROXY to keep probes on the intended listener.
