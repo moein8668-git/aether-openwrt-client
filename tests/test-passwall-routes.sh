@@ -22,7 +22,7 @@ log_warn() { :; }
 log_key() { :; }
 if ! command -v validate_data >/dev/null; then
 	validate_data() {
-		case "$1:$2" in ip4addr:0.0.0.0|ip4addr:127.0.0.1|ip6addr:::|ip6addr:fd00::12) return 0 ;; esac
+		case "$1:$2" in ip4addr:0.0.0.0|ip4addr:127.0.0.1|ip4addr:127.0.0.2|ip6addr:::|ip6addr:fd00::12) return 0 ;; esac
 		return 1
 	}
 fi
@@ -90,5 +90,17 @@ $UCI set passwall2.renamed.port=1999
 $UCI commit passwall2
 do_passwall_localhost on
 [ "$(pw_global_get localhost_proxy)" = 1 ]
+do_passwall_localhost off
+set_ae command_mode=generated
+set_ae socks_listen=0.0.0.0:1819
+$UCI set passwall2.renamed.port=1819
+for host in 127.0.0.2 localhost $(if command -v validate_data >/dev/null; then ip -4 addr show | awk '$1=="inet" {split($2,a,"/");print a[1]}'; fi); do
+	$UCI set "passwall2.renamed.address=$host"
+	$UCI commit passwall2
+	if do_passwall_localhost on; then echo 'Allowed a local wildcard loop'; exit 1; fi
+done
+$UCI set passwall2.renamed.address=192.0.2.123
+$UCI commit passwall2
+do_passwall_localhost on
 do_passwall_localhost off
 echo 'Passwall2 UCI routes, port collisions, duplicate protection and manual IPv6 passed'

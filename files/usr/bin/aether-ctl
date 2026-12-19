@@ -1738,6 +1738,10 @@ pw_set_host_port() {
 		listen=${listen:-0.0.0.0:1819}
 	fi
 	valid_listener "$listen" || { log_err 'Invalid Aether SOCKS listener'; return 1; }
+	PW_BIND_KEY=$(listener_host_key "${listen%:*}") || return 1
+	case "$PW_BIND_KEY" in
+		'[::]'|0.0.0.0) listen="$PW_BIND_KEY:${listen##*:}" ;;
+	esac
 	listen=$(local_proxy_address "$listen")
 	host="${listen%:*}"
 	PW_AE_PORT="${listen##*:}"
@@ -1800,13 +1804,29 @@ pw_route_risk() (
 )
 
 pw_matches_endpoint() {
+	local host key
 	[ "$2" -eq "$PW_AE_PORT" ] 2>/dev/null || return 1
 	[ "$1" = "$PW_AE_HOST" ] && return 0
-	case "$1" in
-		localhost) [ "$PW_AE_HOST" = 127.0.0.1 ] || [ "$PW_AE_HOST" = ::1 ] ;;
-		*:*) [ "$(listener_host_key "$1")" = "$(listener_host_key "$PW_AE_HOST")" ] ;;
+	host="${1#\[}"
+	host="${host%\]}"
+	case "$host" in
+		localhost) case "$PW_BIND_KEY" in 0.0.0.0|127.0.0.1|'[::]'|'[0:0:0:0:0:0:0:1]') return 0 ;; esac; return 1 ;;
+		*:*) validate_data ip6addr "$host" >/dev/null 2>&1 || return 1 ;;
+		*) validate_data ip4addr "$host" >/dev/null 2>&1 || return 1 ;;
+	esac
+	key=$(listener_host_key "$host") || return 1
+	[ "$key" = "$PW_BIND_KEY" ] && return 0
+	# A wildcard also accepts connections to the router's own interface addresses.
+	case "$PW_BIND_KEY,$key" in
+		0.0.0.0,'['*) return 1 ;;
+		0.0.0.0,*|'[::]',*) ;;
 		*) return 1 ;;
 	esac
+	case "$key" in 127.*|'[0:0:0:0:0:0:0:1]') return 0 ;; esac
+	case "$key" in
+		'['*) ip -6 route get "$host" ;;
+		*) ip -4 route get "$key" ;;
+	esac 2>/dev/null | grep -q '^local '
 }
 
 pw_node_sections() {
