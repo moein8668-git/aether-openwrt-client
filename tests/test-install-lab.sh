@@ -40,7 +40,7 @@ cat > bin/wget <<'EOF'
 for url in "$@"; do :; done
 case "$url" in
 	*/setup.sh) cp /setup.sh "$5" ;;
-	*/tags\?*) echo '[{"name":"V0.12.0"}]' > "$4" ;;
+	*/tags\?*) echo '[{"name":"V0.13.0"}]' > "$4" ;;
 	*/refs/*) cp /client.tgz "$4" ;;
 	*/releases\?*) echo '[{"tag_name":"v2.5.0","draft":false,"prerelease":false}]' ;;
 	*/download/v2.5.0/*) cp "/${url##*/}" "$5" ;;
@@ -59,7 +59,7 @@ exec /bin/busybox cp "$@"
 EOF
 chmod +x bin/wget bin/cp-test
 chroot "$d" /bin/sh -e <<'EOF'
-sh /setup.sh --client v0.12.0 --non-interactive --no-curl
+sh /setup.sh --client v0.13.0 --non-interactive --no-curl
 test -x /usr/bin/aether-ctl
 /usr/bin/aether --version | grep '2\.5\.0'
 test -x /usr/bin/pt/extra-transport
@@ -83,7 +83,7 @@ sh /update.sh --client main --version v2.5.0 --non-interactive --no-curl
 test "$(uci get aether.main.gool_mode)" = classic
 test "$(uci get aether.main.exit_loc)" = '!IR'
 test -n "$(uci get aether.main.perf_profile)"
-aether-ctl update --client v0.12.0 --non-interactive --no-curl
+aether-ctl update --client v0.13.0 --non-interactive --no-curl
 test "$(uci get aether.main.socks_listen)" = 127.0.0.1:29999
 grep -q fixture /etc/aether/aether.toml
 echo 'Upgrade preserved configuration and identity'

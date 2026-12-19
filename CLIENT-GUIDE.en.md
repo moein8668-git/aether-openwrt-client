@@ -1,6 +1,6 @@
 # Aether OpenWrt Client Guide
 
-## Core 2.5 settings in client 0.12
+## Core 2.5 settings in client 0.13
 
 For an authenticated proxy, use `aether-ctl set handshake_via` with the URL on the router. The CLI stores the URL in `/etc/aether/handshake-via` with mode 0600. LuCI sees only `private`. Clear the stored URL with `aether-ctl set handshake_via auto`. Avoid putting credentials in manual arguments or shell history.
 
@@ -440,7 +440,7 @@ setup=$(wget -qO- https://raw.githubusercontent.com/moein8668-git/aether-openwrt
 
 Select the client by number or tag. Enter selects main. To preview a client without installing, use `aether-ctl update --client v0.10.0 --check`. Back up before downgrading. Old releases use their own defaults and migration rules.
 
-The v0.12 installer lists up to five newest stable core releases from v1.5.0 onward
+The v0.13 installer lists up to five newest stable core releases from v1.5.0 onward
 and defaults to v2.5.0. For automation use `--non-interactive`; add
 `--version vX.Y.Z` to choose a valid published release from v1.5.0 onward.
 `aether-ctl update` uses the same client picker. Add `--client main` to skip it.

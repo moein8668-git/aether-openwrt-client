@@ -13,7 +13,7 @@
 'require view';
 'require validation';
 
-var AETHER_CLIENT_VERSION = 'v0.12.0';
+var AETHER_CLIENT_VERSION = 'v0.13.0';
 
 /* Obfuscation profiles from Aether core guide — depend on protocol. */
 var AETHER_PROFILES = {

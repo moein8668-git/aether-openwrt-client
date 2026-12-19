@@ -19,7 +19,7 @@
 
 # No set -e — we handle errors explicitly with || blocks and error() calls.
 umask 077
-CLIENT_VERSION="v0.12.0"
+CLIENT_VERSION="v0.13.0"
 ACCEPT_WARP=0
 
 # --- Colors ---
