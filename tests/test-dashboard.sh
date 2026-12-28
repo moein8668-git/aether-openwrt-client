@@ -36,4 +36,32 @@ psiphon_mode=tunnel
 if psi_profile; then exit 1; fi
 test_psiphon_protocols='SSH bad'
 if psi_profile; then exit 1; fi
+[ "$(echo "IP: 192.0.2.1 (United States) 52ms" | parse_exit Final)" = "Final 192.0.2.1 -- 52ms" ]
+[ "$(echo "IP: 192.0.2.1 10ms" | parse_exit Final)" = "Final 192.0.2.1 -- 10ms" ]
+[ "$(echo "Psiphon: IP: 2001:db8::1 (DE) 20ms" | parse_exit Psiphon)" = "Psiphon 2001:db8::1 DE 20ms" ]
+[ -z "$(echo "IP: not-an-address (NL) 20ms" | parse_exit Final)" ]
 echo 'Dashboard, preference, pool and protocol tests passed'
+
+# Keep the PID constant while the current server record changes.
+sed "s|/var/run/aether-psiphon/recent|$MON/recent|g; /^MON=/d" \
+	"$root/files/usr/share/aether/monitor.sh" >"$MON/functions"
+. "$MON/functions"
+uci_get() { case "$1" in psiphon_mode) echo only ;;auto_exit|psiphon_history) echo 1 ;; *) echo 0 ;;esac; }
+service_pid() { echo 123; }
+logread() { :; }
+previous=''
+retry=0
+update_at=0
+echo 'ABC123 DE OSSH 1 1' >"$MON/recent"
+probe_exit() { echo "$2 192.0.2.1 DE 4ms"; echo call >>"$MON/log"; }
+monitor_sample
+monitor_sample
+test "$(wc -l <"$MON/log")" -eq 2
+echo 'ABC123 DE OSSH 1 2' >"$MON/recent"
+monitor_sample
+test "$(wc -l <"$MON/log")" -eq 4
+probe_exit() { echo "$2 192.0.2.1 DE 4ms"; echo 'XYZ123 FR OSSH 2 1' >"$MON/recent"; }
+retry=0
+monitor_sample
+test ! -f "$MON/exit"
+echo 'same-PID reconnect, duplicate polling and stale results checks passed'

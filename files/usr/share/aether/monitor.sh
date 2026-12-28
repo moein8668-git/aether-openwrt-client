@@ -1,6 +1,16 @@
 # Sourced by aether-ctl. Keep counters and exit addresses in private RAM.
 MON=/var/run/aether-monitor
 
+# Internal reconnects can reuse the same PID and server. The first row
+# includes a timestamp and a connection count, so it changes on reuse.
+session_key() {
+	local key="$1"
+	if [ "$(uci_get psiphon_history)" = 1 ]; then
+		key="$key:$(head -n1 /var/run/aether-psiphon/recent 2>/dev/null)"
+	fi
+	printf '%s' "$key"
+}
+
 release_check() {
 	local repo tag
 	for repo in moein8668-git/aether-openwrt-client CluvexStudio/Aether shirokhorshid/psiphon-tunnel-core; do
@@ -16,13 +26,17 @@ release_check() {
 }
 
 probe_exit() {
-	/usr/bin/aether-ctl "$1" 2>/dev/null | awk -v kind="$2" '
-		{for(i=1;i<=NF-3;i++) if($i=="IP:" && $(i+1)~/^[0-9a-fA-F:.]+$/){
-			c=$(i+2); t=$(i+3)
-			if(c~/ms$/){t=c;c="--"}
+	/usr/bin/aether-ctl "$1" 2>/dev/null | parse_exit "$2"
+}
+
+parse_exit() {
+	# Country names may contain spaces and the country field is optional.
+	awk -v kind="$1" '
+		{for(i=1;i<=NF-2;i++) if($i=="IP:" && $(i+1)~/^[0-9a-fA-F:.]+$/){
+			c=$(i+2); t=$NF
 			gsub(/[()]/,"",c)
 			if(c!~/^[A-Z][A-Z]$/) c="--"
-			if(t~/^[0-9.]+ms$/) {print kind,$(i+1),c,t;exit}
+			if(t~/^[0-9]+([.][0-9]+)?ms$/) {print kind,$(i+1),c,t;exit}
 		}}'
 }
 
@@ -45,7 +59,7 @@ END
 }
 
 monitor_sample() {
-	local pid event stats next now cpu mem
+	local pid event stats next now cpu mem key expected
 	pid=$(service_pid)
 	case "$pid" in ''|*[!0-9]*) rm -f "$MON/exit" "$MON/resources"; return ;; esac
 	now=$(date +%s)
@@ -72,17 +86,19 @@ monitor_sample() {
 		fi
 	fi
 	if [ "$(uci_get auto_exit)" = 1 ]; then
-		if [ "$previous" != "$pid:$event" ] || [ "$now" -ge "$retry" ]; then
-			previous="$pid:$event"
+		key=$(session_key "$pid")
+		if [ "$previous" != "$key:$event" ] || [ "$now" -ge "$retry" ]; then
+			previous="$key:$event"
+			expected=1
 			rm -f "$MON/exit"
 			{
 				probe_exit check-ip Final
-				case "$(uci_get psiphon_mode)" in tunnel|reverse|only) probe_exit check-psiphon Psiphon ;; esac
+				case "$(uci_get psiphon_mode)" in tunnel|reverse|only) expected=2; probe_exit check-psiphon Psiphon ;; esac
 			} >"$MON/probe"
 			retry=$((now+60))
-			if [ -s "$MON/probe" ] && [ "$pid" = "$(service_pid)" ]; then
+			if [ -s "$MON/probe" ] && [ "$key" = "$(session_key "$(service_pid)")" ]; then
 				mv "$MON/probe" "$MON/exit"
-				retry=$((now+300))
+				[ "$(wc -l <"$MON/exit")" -eq "$expected" ] && retry=$((now+300))
 			fi
 		fi
 	else

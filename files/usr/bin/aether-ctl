@@ -826,7 +826,8 @@ do_check_ip() {
 			ip="" country=""
 			if command -v jsonfilter >/dev/null 2>&1; then
 				ip=$(printf '%s' "$body" | jsonfilter -e '@.ip' 2>/dev/null)
-				country=$(printf '%s' "$body" | jsonfilter -e '@.country' 2>/dev/null)
+				country=$(printf '%s' "$body" | jsonfilter -e '@.country_code' 2>/dev/null)
+				[ -n "$country" ] || country=$(printf '%s' "$body" | jsonfilter -e '@.country' 2>/dev/null)
 			fi
 			[ -z "$ip" ] && ip=$(printf '%s' "$body" | sed -n 's/.*"ip":[[:space:]]*"\([^"]*\)".*/\1/p')
 			[ -z "$country" ] && country=$(printf '%s' "$body" | sed -n 's/.*"country":[[:space:]]*"\([^"]*\)".*/\1/p')
