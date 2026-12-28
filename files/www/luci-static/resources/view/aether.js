@@ -469,6 +469,104 @@ function panelCtl(args) {
 	});
 }
 
+function countryFlag(cc) {
+	cc = (cc || '').toUpperCase();
+	return /^[A-Z]{2}$/.test(cc) ? String.fromCodePoint(cc.charCodeAt(0)+127397, cc.charCodeAt(1)+127397) + ' ' + cc : 'Auto';
+}
+
+function routerDashboard(version) {
+	var info = E('pre'), result = E('pre'), history = E('pre', { style:'max-height:14em;overflow:auto' });
+	var graph = E('canvas', { width:720, height:100, style:'width:100%;max-width:720px' });
+	var current = '', busy = false;
+	var upgrade = E('div');
+	function checkVersions() {
+		upgrade.replaceChildren();
+		return panelCtl(['releases']).then(function(text) {
+			var client = text.match(/^Latest aether-openwrt-client (\d+\.\d+\.\d+)$/m);
+			var core = text.match(/^Latest Aether (\d+\.\d+\.\d+)$/m);
+			var installed = String(version).match(/\d+\.\d+\.\d+/);
+			var summary = releases(text);
+			if (client && core && installed && client[1].localeCompare(AETHER_CLIENT_VERSION.slice(1), 'en', {numeric:true}) > 0 &&
+				core[1].localeCompare(installed[0], 'en', {numeric:true}) >= 0) {
+				var label = 'Install client ' + client[1] + ' and Aether ' + core[1];
+				upgrade.appendChild(panelAction(label, result, function() {
+					upgrade.replaceChildren();
+					return panelCtl(['update','--client','v'+client[1],'--version','v'+core[1],'--non-interactive','--start']);
+				}, label + '? This downloads the tagged installer and restarts the service. Save changes and back up your settings first.'));
+			}
+			return summary;
+		});
+	}
+	function releases(text) {
+		return text.split('\n').map(function(line) {
+			var parts = line.split(' ');
+			if (parts[0] !== 'Latest') return line;
+			var local = parts[1] === 'Aether' ? version : parts[1] === 'aether-openwrt-client' ? AETHER_CLIENT_VERSION :
+				uci.get('aether','main','psiphon_history') === '1' ? '2026.12.28' : '';
+			var installed = String(local).match(/\d+\.\d+\.\d+/);
+			if (!installed || parts[2] === 'unknown') return line;
+			var newer = parts[2].localeCompare(installed[0], 'en', {numeric:true}) > 0;
+			return line + ' • installed ' + installed[0] + (newer ? ' • Update available' : '');
+		}).join('\n');
+	}
+	function render(text) {
+		var points = [], rows = [], servers = [], prev;
+		text.split('\n').forEach(function(line) {
+			var p = line.split(' ');
+			if (p[0] === 'sample') {
+				if (prev && prev[1] === p[1]) points.push([Math.max(0,p[2]-prev[2]), Math.max(0,p[3]-prev[3])]);
+				prev = p;
+			} else if (p[0] === 'Server') {
+				servers.push('#' + p[1] + '  ' + p[2] + '  ' + countryFlag(p[3]) + '  ' + p[4] + '  ' + new Date(p[5]*1000).toLocaleString() + ' • connections ' + (p[6] || '1'));
+			} else if (p[0] === 'Final' || p[0] === 'Psiphon') {
+				rows.push([p[0], p[1], p[2] === '--' ? '?' : countryFlag(p[2]), p[3]].join(' '));
+			} else rows.push(releases(line));
+		});
+		current = rows.filter(function(line) { return /^(CPU |Today |Latest )/.test(line); }).join('\n');
+		info.textContent = 'Requested Psiphon exit • ' + countryFlag(uci.get('aether','main','psiphon_region')) + '\n' + rows.join('\n');
+		history.textContent = servers.join('\n') || 'No recorded servers';
+		graph.hidden = !points.length;
+		var ctx = graph.getContext('2d'), peak = 1;
+		ctx.clearRect(0,0,720,100);
+		points.forEach(function(pair) { peak = Math.max(peak, pair[0], pair[1]); });
+		points.forEach(function(pair,i) {
+			pair.forEach(function(v,j) {
+				ctx.fillStyle = j ? '#168b74' : '#447dd3';
+				ctx.fillRect(720-6*(points.length-i)+3*j,100,3,-100*v/peak);
+			});
+		});
+		graph.title = 'Peak ' + (peak/1024).toFixed(1) + ' KiB per report';
+	}
+	function refresh() {
+		if (busy) return;
+		busy = true;
+		return panelCtl(['dashboard']).then(render).catch(function() { info.textContent = 'Dashboard unavailable'; })
+			.finally(function() { busy = false; });
+	}
+	var timer = setInterval(function() {
+		if (!info.isConnected) clearInterval(timer);
+		else if (!document.hidden) refresh();
+	}, 15000);
+	refresh();
+	return E('div', { 'class':'cbi-section' }, [
+		E('h3', {}, 'Router and exits'), info, graph,
+		E('p', {}, 'Upload (blue) and download (green) per stats report • approximate totals since boot'),
+		E('details', {}, [E('summary', {}, 'Recent servers • newest first'), history,
+			panelAction('Clear history', result, function() {
+				return panelCtl(['psi-forget']).then(function(msg) { refresh(); return msg; });
+			}, 'Clear local server history?')]),
+		panelAction('Check releases', result, checkVersions), upgrade,
+		panelAction('Download diagnostics', result, function() {
+			var a = document.createElement('a');
+			a.href = URL.createObjectURL(new Blob(['Client ' + AETHER_CLIENT_VERSION + '\n' + current], {type:'text/plain'}));
+			a.download = 'aether-diagnostics.txt';
+			a.click();
+			setTimeout(function() { URL.revokeObjectURL(a.href); }, 1000);
+			return 'Excluded addresses, logs, server codes and credentials.';
+		}), result
+	]);
+}
+
 function getServiceStatus() {
 	return Promise.all([
 		callServiceList('aether').then(function(res) {
@@ -903,6 +1001,8 @@ return view.extend({
 				tbl,
 				btns
 			]));
+
+			el.appendChild(routerDashboard(st.version));
 
 			// --- Connection Test Section ---
 			var testSection = E('div', { 'class': 'cbi-section' }, [
@@ -1707,6 +1807,12 @@ return view.extend({
 			o.default = '/etc/aether/aether.toml';
 			o.readonly = true;
 
+			o = s.option(form.Flag, 'dashboard', 'Dashboard sampling', 'Sample every 15 seconds in RAM. Enable Stats for traffic.');
+			o = s.option(form.Flag, 'auto_exit', 'Check exits automatically', 'Uses external IP services via the proxy after reconnection and every five minutes. Requires curl.');
+			o.depends('dashboard', '1');
+			o = s.option(form.Flag, 'update_notice', 'Daily GitHub version check');
+			o.depends('dashboard', '1');
+
 			o = s.option(form.Flag, 'watchdog_enabled', 'Data-plane Watchdog',
 				'Recover a stuck tunnel after repeated end-to-end SOCKS5 probe failures (requires curl)');
 			o.default = '1';
@@ -2078,7 +2184,7 @@ return view.extend({
 					'Two-letter code such as DE. Leave empty for any exit.');
 				o.value('', 'Automatic');
 				Array.from(new Set(initial.regions.concat(['DE', 'NL', 'GB', 'US', 'CA', 'FR', 'JP', 'SG']))).forEach(function(cc) {
-					o.value(cc, cc + (initial.regions.indexOf(cc) >= 0 ? ' · available' : ''));
+					o.value(cc, countryFlag(cc) + (initial.regions.indexOf(cc) >= 0 ? ' · available' : ''));
 				});
 				o.validate = function(id, value) { return !value || /^[A-Za-z]{2}$/.test(value) || 'Use a two-letter country code.'; };
 				o.rmempty = true;
@@ -2097,11 +2203,33 @@ return view.extend({
 					o.value('tls', 'TLS / HTTPS');
 					o.value('quic', 'QUIC');
 					o.value('ssh', 'SSH / OSSH');
+					o.value('custom', 'Custom');
 					o.default = 'auto';
 					o.validate = function(id, value) {
 						function field(key) { var opt = m.lookupOption(key, id); return opt && opt[0].formvalue(id); }
+						if (value === 'custom') {
+							var selected = field('psiphon_protocols') || [];
+							if (!selected.length) return 'Select at least one protocol.';
+							if (selected.indexOf('QUIC-OSSH') >= 0) value = 'quic';
+						}
 						return psiTransportError(value, field('psiphon_mode'), field('psiphon_front'), field('upstream_proxy'));
 					};
+					o = psiField('connection', form.MultiValue, 'psiphon_protocols', 'Custom protocols', 'Used only with Custom transport. QUIC requires direct access.');
+					['SSH','OSSH','TLS-OSSH','QUIC-OSSH','SHADOWSOCKS-OSSH','UNFRONTED-MEEK-OSSH','UNFRONTED-MEEK-HTTPS-OSSH'].forEach(function(proto) { o.value(proto); });
+					o = psiField('advanced', form.Value, 'psiphon_workers', 'Parallel attempts (Beast Mode)', '10–250. Overrides Fast connect. Capped at startup using available RAM and CPU count.');
+					o.value('', 'Default');
+					o.value('10', 'Eco • 10');
+					o.value('16', 'Balanced • 16');
+					o.value('64', 'Performance • 64');
+					o.value('250', 'Maximum • 250');
+					o.datatype = 'range(10,250)';
+					o = psiField('advanced', form.Flag, 'psiphon_history', 'Remember 100 recent servers', 'Requires the optional /usr/bin/psiphon-shiro executable selected below. History stays in RAM.');
+					o.default = '0';
+					['prefer','avoid'].forEach(function(action) {
+						var field = psiField('advanced', form.Value, 'psiphon_' + action, action === 'prefer' ? 'Try first' : 'Try last',
+							'Comma-separated six-character codes from history. Requires history. Try last does not block a server.');
+						field.validate = function(id,v) { return !v || /^([0-9A-HJKMNP-TV-Z]{6},)*[0-9A-HJKMNP-TV-Z]{6}$/.test(v) || 'Invalid server codes'; };
+					});
 					o = psiField('advanced', form.Flag, 'psiphon_fast', 'Fast connect', 'Use 16 workers instead of 10. Increases CPU and memory use.');
 					o.default = '0';
 					o = psiField('advanced', form.Value, 'psiphon_dns', 'Preferred bootstrap DNS',
@@ -2119,7 +2247,9 @@ return view.extend({
 						'Incompatible with managed transport, Fast connect and preferred DNS. These overrides also conflict with a regional Handshake Via.');
 					o.validate = function(id, value) {
 						function field(key) { var opt = m.lookupOption(key, id); return opt && opt[0].formvalue(id) || ''; }
-						var managed = /^(tls|ssh|quic)$/.test(field('psiphon_transport')) || field('psiphon_fast') === '1' || field('psiphon_dns');
+						if (field('psiphon_history') === '1' && (field('psiphon_bin') !== '/usr/bin/psiphon-shiro' || field('psiphon_cdn_sets')))
+							return 'Select /usr/bin/psiphon-shiro and clear built-in CDN sets for history.';
+						var managed = field('psiphon_workers') || field('psiphon_history') === '1' || /^(custom|tls|ssh|quic)$/.test(field('psiphon_transport')) || field('psiphon_fast') === '1' || field('psiphon_dns');
 						if (managed && (value || (supportsV25 && /^[A-Za-z]{2}$/.test(field('handshake_via')))))
 							return 'Clear custom JSON and regional Handshake Via before using managed overrides.';
 						return true;

@@ -61,6 +61,7 @@ chmod +x bin/wget bin/cp-test
 chroot "$d" /bin/sh -e <<'EOF'
 sh /setup.sh --client v0.13.0 --non-interactive --no-curl
 test -x /usr/bin/aether-ctl
+test -s /usr/share/aether/monitor.sh
 /usr/bin/aether --version | grep '2\.5\.0'
 test -x /usr/bin/pt/extra-transport
 sed 's|^PROG=.*|PROG=/tmp/version24|' /usr/bin/aether-ctl >/tmp/ctl24
