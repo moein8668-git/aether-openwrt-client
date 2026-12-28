@@ -144,7 +144,21 @@ used two LAN clients per guest without application proxies.
 - Janus signaling succeeded, but ICE checks timed out through the tunnel.
   The same data-channel echo worked directly from each CI runner.
   The instrumented gateway wrote high-port UDP frames but recorded no
-  matching replies. This does not identify where the packets were lost.
+  matching replies. The counters alone cannot locate a drop.
+
+A [follow-up diagnostic run](https://github.com/Graveyard9988/aether-openwrt-client/actions/runs/52397368393)
+also completed the direct echo from the same LAN client through each
+OpenWrt guest before activation. With Psiphon active, the test gateway
+logged seven STUN binding writes to each of 12 Janus candidate ports.
+In all six rounds (three architectures, before and after restart), the
+client received a disallowed-traffic alert 25–191 ms after the first
+such write. All 12 tunneled echo attempts timed out during ICE.
+
+This strongly suggests an exit traffic policy restriction. The alert
+does not identify a destination, so it cannot establish a blanket port
+rule. The [reference server implementation](https://github.com/shirokhorshid/psiphon-tunnel-core/blob/8d6342ec68dd6d6926939347d3372a28874a15c4/psiphon/server/udp.go#L223-L228)
+silently discards denied UDP forwarding requests. The live exit rules
+and server logs were unavailable.
 
 A successful STUN lookup alone does not establish that calls work.
 Audio, video, TURN relays and browser exposure of local ICE addresses
