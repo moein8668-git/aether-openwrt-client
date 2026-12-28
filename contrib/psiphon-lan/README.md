@@ -126,3 +126,26 @@ The check-ipv6 command does not change your region.
 
 The check covers these destinations and failure modes. It does not establish
 an absence of unrelated router DNS traffic or cover every application.
+
+### HTTP/3 and WebRTC coverage
+
+The [live protocol run](https://github.com/Graveyard9988/aether-openwrt-client/actions/runs/52389674406)
+**failed the WebRTC data-channel check** on all three architectures.
+The [test harness](https://github.com/Graveyard9988/aether-openwrt-client/tree/ce290b8b72a01ad450bdc237a84fd13596d6893e/tests)
+used two LAN clients per guest without application proxies.
+
+- Before and after service recovery, both clients negotiated QUIC and
+  received HTTP/3 trace responses matching the IPv4 and IPv6 tunnel exits.
+  The public IPv4 addresses gathered via STUN also matched the tunnel.
+- While Aether was stopped, neither client completed the tested HTTP/3
+  requests, obtained a STUN reflexive candidate or resolved the test name.
+  WAN capture checks found no direct UDP to the tested HTTP/3, STUN or
+  Janus ICE destinations and no plaintext test names on port 53.
+- Janus signaling succeeded, but ICE checks timed out through the tunnel.
+  The same data-channel echo worked directly from each CI runner.
+  The instrumented gateway wrote high-port UDP frames but recorded no
+  matching replies. This does not identify where the packets were lost.
+
+A successful STUN lookup alone does not establish that calls work.
+Audio, video, TURN relays and browser exposure of local ICE addresses
+were not tested. Keep the forwarding guard enabled if a call fails.
