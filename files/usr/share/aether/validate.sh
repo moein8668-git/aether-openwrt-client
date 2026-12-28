@@ -570,6 +570,15 @@ psi_profile() {
 		config_get avoided main psiphon_avoid ''
 		psi_codes "$preferred${preferred:+${avoided:+,}}$avoided" >/dev/null || {
 			settings_error 'Use up to 100 distinct six-character server codes'; return 1; }
+		# One-shot retries from check-ipv6. Avoid takes precedence in the
+		# core. Do not commit a transient failure to the UCI preferences.
+		if [ -n "${AETHER_IPV6_TRIED:-}" ]; then
+			psi_codes "$AETHER_IPV6_TRIED" >/dev/null || return 1
+			avoided=$(printf '%s,%s\n' "$avoided" "$AETHER_IPV6_TRIED" |
+				awk -F, '{for(i=1;i<=NF;i++) if(length($i) && !seen[$i]++ && n<100) {
+					printf "%s%s", (n?",":""), $i; n++
+				}}')
+		fi
 		preferred=$(psi_codes "$preferred")
 		avoided=$(psi_codes "$avoided")
 		salt=$(psi_salt) || { settings_error 'Cannot load private server salt'; return 1; }
