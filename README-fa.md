@@ -6,6 +6,8 @@
 
 [راهنمای داشبورد و تاریخچهٔ اختیاری Psiphon](ROUTER-DASHBOARD.md)
 
+[مسیریابی اختیاری شبکهٔ محلی و محافظت از DNS با Psiphon](contrib/psiphon-lan/README.md)
+
 # Aether OpenWrt Client
 
 **نسخه کلاینت: v0.13.0**

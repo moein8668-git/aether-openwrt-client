@@ -1,0 +1,20 @@
+# Included inside table inet fw4. Keep the guard independent of both daemons.
+chain aether_lan_redirect {
+	type nat hook prerouting priority -110; policy accept;
+	iifname != "br-lan" return
+	meta nfproto ipv4 meta l4proto { tcp, udp } th dport 53 counter redirect to :15353
+	fib daddr type local return
+	meta nfproto ipv4 tcp dport 1-65535 counter redirect to :15181
+}
+
+chain aether_lan_input {
+	type filter hook input priority -10; policy accept;
+	iifname "br-lan" meta l4proto { tcp, udp } th dport 53 counter drop
+	iifname "br-lan" ct status dnat return
+	iifname != "lo" meta l4proto { tcp, udp } th dport { 15181, 15353 } counter drop
+}
+
+chain aether_lan_guard {
+	type filter hook forward priority -10; policy accept;
+	iifname "br-lan" counter drop
+}
