@@ -43,7 +43,7 @@ if psi_profile; then exit 1; fi
 echo 'Dashboard, preference, pool and protocol tests passed'
 
 # Keep the PID constant while the current server record changes.
-sed "s|/var/run/aether-psiphon/recent|$MON/recent|g; /^MON=/d" \
+sed "s|/var/run/aether-psiphon/|$MON/|g; /^MON=/d" \
 	"$root/files/usr/share/aether/monitor.sh" >"$MON/functions"
 . "$MON/functions"
 uci_get() { case "$1" in psiphon_mode) echo only ;;auto_exit|psiphon_history) echo 1 ;; *) echo 0 ;;esac; }
@@ -65,3 +65,15 @@ retry=0
 monitor_sample
 test ! -f "$MON/exit"
 echo 'same-PID reconnect, duplicate polling and stale results checks passed'
+
+test -z "$(policy_notice)"
+date +%s >"$MON/policy"
+monitor_main dashboard >"$MON/rendered"
+grep -q '^Traffic restriction:' "$MON/rendered"
+for value in invalid 9999999999999999 "$(( $(date +%s) + 3600 ))" "$(( $(date +%s) - 301 ))"; do
+	echo "$value" >"$MON/policy"
+	test -z "$(policy_notice)"
+done
+monitor_main psi-forget >/dev/null
+test ! -e "$MON/policy"
+echo 'Policy notice and cleanup passed'

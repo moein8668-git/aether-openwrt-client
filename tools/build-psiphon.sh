@@ -15,6 +15,8 @@ cp "$(dirname "$0")/history.go" "$work/psiphon/aether_history.go"
 cd "$work"
 sed -i '/^func NoticeConnectedServerHash(.*{$/a\    recordAetherServer(hash, region, protocol)' psiphon/notice.go
 grep -q 'recordAetherServer(hash' psiphon/notice.go
+sed -i '/^func NoticeServerAlert(alert protocol.AlertRequest) {/a\    if alert.Reason == protocol.PSIPHON_API_ALERT_DISALLOWED_TRAFFIC { recordPolicyAlert() }' psiphon/notice.go
+grep -q 'recordPolicyAlert()' psiphon/notice.go
 export CGO_ENABLED=0 GOOS=linux GOARCH="$arch" GOARM=7
 go build -mod=vendor -tags PSIPHON_ENABLE_INPROXY -trimpath \
     -ldflags "-s -w -X github.com/Psiphon-Labs/psiphon-tunnel-core/psiphon/common/buildinfo.buildRev=$rev" \

@@ -69,3 +69,17 @@ func writeHistory(dir, code, region, protocol string) {
 		_ = os.Rename(tmp.Name(), path)
 	}
 }
+
+// Keep only the last denial time. Never store a destination or alert text.
+func recordPolicyAlert() {
+	const dir = "/var/run/aether-psiphon"
+	tmp, err := os.CreateTemp(dir, ".policy-")
+	if err != nil {
+		return
+	}
+	defer os.Remove(tmp.Name())
+	_, err = fmt.Fprintln(tmp, time.Now().Unix())
+	if tmp.Close() == nil && err == nil {
+		_ = os.Rename(tmp.Name(), dir+"/policy")
+	}
+}

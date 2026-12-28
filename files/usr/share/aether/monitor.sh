@@ -110,16 +110,29 @@ monitor_sample() {
 	fi
 }
 
+policy_notice() {
+	local stamp now
+	[ -f /var/run/aether-psiphon/policy ] || return 0
+	stamp=$(cat /var/run/aether-psiphon/policy 2>/dev/null) || return 0
+	case "$stamp" in ''|*[!0-9]*) return 0 ;; esac
+	[ "${#stamp}" -le 10 ] || return 0
+	now=$(date +%s) || return 0
+	if [ "$stamp" -le "$now" ] && [ "$stamp" -gt "$((now-300))" ]; then
+		echo 'Traffic restriction: Psiphon denied a request in the last 5 minutes. The destination is unknown. WebRTC calls may fail.'
+	fi
+}
+
 monitor_main() {
 	local previous='' retry=0 update_at=0
 	umask 077
 	[ ! -L "$MON" ] && mkdir -p -m 700 "$MON" || return 1
 	case "$1" in
 		releases) release_check ;;
-		psi-forget) rm -f /var/run/aether-psiphon/recent && echo 'History cleared. Saved preferences retained.' ;;
+		psi-forget) rm -f /var/run/aether-psiphon/recent /var/run/aether-psiphon/policy && echo 'History cleared. Saved preferences retained.' ;;
 		monitor)
 			while :; do monitor_sample; sleep 15; done ;;
 		dashboard)
+			case "$(uci_get psiphon_mode)" in only|tunnel|reverse) policy_notice ;; esac
 			if [ "$(uci_get dashboard)" = 1 ] && [ -n "$(service_pid)" ]; then
 				cat "$MON/resources" "$MON/chart" 2>/dev/null
 				awk '{printf "Today ↑%.2f ↓%.2f MiB • Month ↑%.2f ↓%.2f MiB\n",$5/1048576,$6/1048576,$8/1048576,$9/1048576}' "$MON/count" 2>/dev/null

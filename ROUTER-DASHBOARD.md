@@ -42,3 +42,25 @@ Recent servers shows at most 100 distinct successful connections by code, newest
 ## Checks
 
 Run `sh tests/test-dashboard.sh`, `GO111MODULE=off go test ./tools` and the existing LuCI Playwright test. Run tests/test-install-lab.sh only in a disposable OpenWrt VM.
+
+### Recent traffic restrictions
+
+Rebuild and deploy the optional Psiphon console with the updated build script.
+Use a managed profile (for example, enable recent server history) so the
+private runtime directory exists. When the server reports disallowed traffic, the dashboard shows a warning for
+five minutes in Psiphon modes. The only new data is the last event time in
+RAM, cleared by Clear history. The warning can refer to an earlier connection.
+It does not identify a destination, port or application. Servers may suppress
+duplicate alerts. No warning does not guarantee that WebRTC is available.
+
+A WebRTC application with access to an authorized TURN service can try
+`turns:HOST:443?transport=tcp` with relay-only ICE. Configure this in the
+application. The router cannot supply credentials for arbitrary clients.
+Keep the LAN forwarding guard enabled.
+
+The [isolated test](https://github.com/Graveyard9988/aether-openwrt-client/actions/runs/52400692688)
+used coturn and aiortc 1.18.0 without a default route. A relay-only client
+exchanged a random DataChannel message through TURN over TLS/TCP 443
+and gathered no candidate when TURN was stopped. This checks application
+behavior in the lab. It does not demonstrate reachability through a public
+Psiphon exit or replace the OpenWrt forwarding guard.
