@@ -87,3 +87,19 @@ OpenWrt with active Passwall2 and a LAN client remains unverified. Follow the [E
 A follow-up removed the startup fixture's test-only CDN address, forced alternate DNS, fast profile and disabled Tor bridges. All eight default-carrier probes still timed out (10 seconds before probing, 20 seconds per request). The host had no IPv4 routes and only loopback IPv6 connectivity. Neither longer client timeouts nor switching to a different public resolver supplies a missing route.
 
 On OpenWrt, run `aether-ctl status` while starting. A network hint refers to the current process and can reflect a failed individual attempt. Check `ip -4 route show`, `ip -6 route show`, WAN state and router-originated DNS and relay access before testing LAN forwarding. A WAN may use policy routing. Do not disable firewall protection to diagnose it. The watchdog and explicit SOCKS checks ignore curl startup files and NO_PROXY to keep probes on the intended listener.
+
+### Live Psiphon exits on OpenWrt
+
+Run `sh tests/test-live-exits.sh` **only in a fresh disposable OpenWrt guest**.
+It restarts the service and clears the recent history. Install curl, Aether
+2.5.0 and the [optional companion](../ROUTER-DASHBOARD.md). Use generated
+mode, a loopback SOCKS listener, Psiphon only, server history, dashboard
+sampling and automatic exit checks. Start the service before the test.
+The guest needs working DNS, a correct clock and direct Internet access.
+
+The test compares a direct Cloudflare trace against the Psiphon trace,
+checks the final IP command, checks the dashboard and requires a fresh
+history entry or updated connection count after restart. It reports status
+labels instead of printing public IPs or server codes. Different providers
+may use different address families. An IP difference alone does not prove
+that the entire router routes through the proxy.

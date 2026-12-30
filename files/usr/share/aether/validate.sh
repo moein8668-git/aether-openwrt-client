@@ -472,6 +472,40 @@ psi_ipv4() {
 		END {exit bad}'
 }
 
+# Bound the requested pool at service start, including after watchdog recovery.
+psi_pool() {
+	local cap
+	case "$1" in
+		[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|250) ;;
+		*) return 1 ;;
+	esac
+	cap=$(awk '/^MemAvailable:/ {m=$2} /^processor[[:space:]]*:/ {n++}
+		END {print (m<98304 || n<2 ? 10 : m<262144 ? 16 : m<524288 || n<4 ? 32 : m<1048576 ? 64 : m<2097152 ? 128 : 250)}' /proc/meminfo /proc/cpuinfo) || return 1
+	if [ "$1" -gt "$cap" ]; then echo "$cap"; else echo "$1"; fi
+}
+
+psi_codes() {
+	printf '%s\n' "$1" | awk -F, 'NR>1 || NF>100 {exit 1}
+		{for(i=1;i<=NF;i++){
+			if(length($i)!=6 || $i~/[^0-9A-HJKMNP-TV-Z]/ || seen[$i]++) exit 1
+			printf "%s\"%s\"",(i>1?",":""),$i
+		}}'
+}
+
+psi_salt() (
+	umask 077
+	local file=/etc/aether/server.salt tmp salt
+	[ ! -L "$file" ] || exit 1
+	if [ ! -f "$file" ]; then
+		tmp=$(mktemp /etc/aether/.salt.XXXXXX) || exit 1
+		hexdump -v -n 32 -e '1/1 "%02x"' /dev/urandom >"$tmp" && ln "$tmp" "$file"
+		rm -f "$tmp"
+	fi
+	salt=$(cat "$file") || exit 1
+	case "$salt" in *[!0-9a-f]*) exit 1 ;; esac
+	[ "${#salt}" = 64 ] && printf %s "$salt"
+)
+
 psi_profile() {
 	local transport fast dns count=0 rest ip list='' workers='' protocols='' tmp
 	config_get psi_config main psiphon_config ''
@@ -488,6 +522,21 @@ psi_profile() {
 				return 1
 			fi
 			protocols='"QUIC-OSSH"' ;;
+		custom)
+			config_get rest main psiphon_protocols ''
+			rest=$(printf %s "$rest" | tr " " ",")
+			case "$rest" in ''|*,) settings_error 'Select protocols'; return 1 ;; esac
+			rest="$rest,"
+			while [ -n "$rest" ]; do
+				ip="${rest%%,*}"; rest="${rest#*,}"
+				case "$ip" in
+					SSH|OSSH|TLS-OSSH|UNFRONTED-MEEK-HTTPS-OSSH|UNFRONTED-MEEK-OSSH|SHADOWSOCKS-OSSH) ;;
+					QUIC-OSSH) [ "$psiphon_mode" != tunnel ] && [ -z "$upstream_proxy" ] || {
+						settings_error 'QUIC requires direct transport'; return 1; } ;;
+					*) settings_error 'Unsupported protocol'; return 1 ;;
+				esac
+				protocols="${protocols}${protocols:+,}\"$ip\""
+			done ;;
 		*) settings_error 'Unknown Psiphon transport'; return 1 ;;
 	esac
 	if [ -n "$protocols" ] && [ "$psiphon_front" = cdn ]; then
@@ -505,7 +554,42 @@ psi_profile() {
 			list="${list}${list:+,}\"$ip\""
 		done
 	fi
-	[ -n "$protocols$workers$list" ] || return 0
+	local pool history preferred avoided salt='' bin sets
+	config_get pool main psiphon_workers ''
+	if [ -n "$pool" ]; then
+		pool=$(psi_pool "$pool") || { settings_error 'Use 10 to 250 workers'; return 1; }
+		workers=",\"ConnectionWorkerPoolSize\":$pool,\"ConnectionWorkerPoolMaxSize\":$pool"
+	fi
+	config_get history main psiphon_history 0
+	if [ "$history" = 1 ]; then
+		config_get bin main psiphon_bin ''
+		config_get sets main psiphon_cdn_sets ''
+		[ "$bin" = /usr/bin/psiphon-shiro ] && [ -x "$bin" ] && [ -z "$sets" ] || {
+			settings_error 'History requires /usr/bin/psiphon-shiro without built-in CDN sets'; return 1; }
+		config_get preferred main psiphon_prefer ''
+		config_get avoided main psiphon_avoid ''
+		psi_codes "$preferred${preferred:+${avoided:+,}}$avoided" >/dev/null || {
+			settings_error 'Use up to 100 distinct six-character server codes'; return 1; }
+		# One-shot retries from check-ipv6. Avoid takes precedence in the
+		# core. Do not commit a transient failure to the UCI preferences.
+		if [ -n "${AETHER_IPV6_TRIED:-}" ]; then
+			psi_codes "$AETHER_IPV6_TRIED" >/dev/null || return 1
+			avoided=$(printf '%s,%s\n' "$avoided" "$AETHER_IPV6_TRIED" |
+				awk -F, '{for(i=1;i<=NF;i++) if(length($i) && !seen[$i]++ && n<100) {
+					printf "%s%s", (n?",":""), $i; n++
+				}}')
+		fi
+		# Temporary retries override a saved preference for this launch only.
+		preferred=$(printf '%s\n' "$preferred" | awk -F, -v skip="$avoided" '
+			BEGIN {n=split(skip,a,","); for(i=1;i<=n;i++) blocked[a[i]]=1}
+			{for(i=1;i<=NF;i++) if(!($i in blocked)) {
+				printf "%s%s", sep, $i; sep=","
+			}}')
+		preferred=$(psi_codes "$preferred") || return 1
+		avoided=$(psi_codes "$avoided") || return 1
+		salt=$(psi_salt) || { settings_error 'Cannot load private server salt'; return 1; }
+	fi
+	[ -n "$protocols$workers$list$salt" ] || return 0
 	if [ -n "$psi_config" ]; then
 		settings_error 'Choose either custom Psiphon JSON or managed transport, DNS and worker settings'
 		return 1
@@ -516,7 +600,14 @@ psi_profile() {
 	tmp=$(mktemp "$PSI_RUNTIME/profile.XXXXXX") || return 1
 	psi_config="$PSI_RUNTIME/profile.json"
 	(
-		printf '{"DisableTactics":true%s' "$workers"
+		printf '{'
+		if [ -n "$protocols$workers$list" ]; then
+			printf '"DisableTactics":true%s' "$workers"
+			[ -z "$salt" ] || printf ','
+		fi
+		if [ -n "$salt" ]; then
+			printf '"ServerPreferenceHashSalt":"%s","PreferredServerEntryHashes":[%s],"AvoidedServerEntryHashes":[%s]' "$salt" "$preferred" "$avoided"
+		fi
 		if [ -n "$protocols" ]; then printf ',"LimitTunnelProtocols":[%s]' "$protocols"; fi
 		if [ -n "$list" ]; then
 			printf ',"DNSResolverPreferredAlternateServers":[%s],"DNSResolverPreferAlternateServerProbability":1' "$list"
@@ -621,4 +712,11 @@ prepare_tor_options() {
 		esac
 	done
 	return 0
+}
+
+# Recheck when Aether itself restarts: the LAN proxy may still be running.
+lan_profile_compatible() {
+	nft list chain inet fw4 aether_lan_guard >/dev/null 2>&1 || return 0
+	[ "$1" = generated ] && [ "$2" = only ] &&
+		[ "$3" = 127.0.0.1:1819 ] && [ "$4" = 1 ]
 }

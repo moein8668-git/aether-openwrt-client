@@ -789,7 +789,8 @@ do_check_ip() {
 		if [ "$http_code" = "200" ] && [ -n "$body" ]; then
 			if command -v jsonfilter >/dev/null 2>&1; then
 				ip=$(printf '%s' "$body" | jsonfilter -e '@.ip' 2>/dev/null)
-				country=$(printf '%s' "$body" | jsonfilter -e '@.country' 2>/dev/null)
+				country=$(printf '%s' "$body" | jsonfilter -e '@.country_iso' 2>/dev/null)
+				[ -n "$country" ] || country=$(printf '%s' "$body" | jsonfilter -e '@.country' 2>/dev/null)
 			fi
 			[ -z "$ip" ] && ip=$(printf '%s' "$body" | sed -n 's/.*"ip":[[:space:]]*"\([^"]*\)".*/\1/p')
 			[ -z "$country" ] && country=$(printf '%s' "$body" | sed -n 's/.*"country":[[:space:]]*"\([^"]*\)".*/\1/p')
@@ -825,7 +826,8 @@ do_check_ip() {
 			ip="" country=""
 			if command -v jsonfilter >/dev/null 2>&1; then
 				ip=$(printf '%s' "$body" | jsonfilter -e '@.ip' 2>/dev/null)
-				country=$(printf '%s' "$body" | jsonfilter -e '@.country' 2>/dev/null)
+				country=$(printf '%s' "$body" | jsonfilter -e '@.country_code' 2>/dev/null)
+				[ -n "$country" ] || country=$(printf '%s' "$body" | jsonfilter -e '@.country' 2>/dev/null)
 			fi
 			[ -z "$ip" ] && ip=$(printf '%s' "$body" | sed -n 's/.*"ip":[[:space:]]*"\([^"]*\)".*/\1/p')
 			[ -z "$country" ] && country=$(printf '%s' "$body" | sed -n 's/.*"country":[[:space:]]*"\([^"]*\)".*/\1/p')
@@ -2321,6 +2323,7 @@ tor_probe() (
 )
 
 case "${1:-}" in
+	monitor|dashboard|releases|psi-forget) . /usr/share/aether/monitor.sh; monitor_main "$1" ;;
 	start)    do_start ;;
 	stop)     do_stop ;;
 	restart)  do_restart ;;

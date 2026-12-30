@@ -4,6 +4,10 @@
 
 Quick guide: [English client guide](CLIENT-GUIDE.en.md) | [راهنمای فارسی](CLIENT-GUIDE.fa.md)
 
+[Dashboard and optional Psiphon history](ROUTER-DASHBOARD.md)
+
+[Optional Psiphon LAN routing and DNS protection](contrib/psiphon-lan/README.md)
+
 # Aether OpenWrt Client
 
 **Client release: v0.13.0**

@@ -4,6 +4,10 @@
 
 راهنمای سریع: [راهنمای فارسی کلاینت](CLIENT-GUIDE.fa.md) | [English client guide](CLIENT-GUIDE.en.md)
 
+[راهنمای داشبورد و تاریخچهٔ اختیاری Psiphon](ROUTER-DASHBOARD.md)
+
+[مسیریابی اختیاری شبکهٔ محلی و محافظت از DNS با Psiphon](contrib/psiphon-lan/README.md)
+
 # Aether OpenWrt Client
 
 **نسخه کلاینت: v0.13.0**

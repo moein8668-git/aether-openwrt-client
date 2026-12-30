@@ -55,7 +55,7 @@ info "Stopping Aether..."
 info "Removing files..."
 rm -f /usr/bin/aether
 rm -f /usr/bin/aether-ctl
-rm -f /usr/bin/aether-run /usr/share/aether/validate.sh
+rm -f /usr/bin/aether-run /usr/share/aether/validate.sh /usr/share/aether/monitor.sh
 rm -f /usr/bin/aether-watchdog
 # Only remove transports whose contents still match this installation.
 remove_transports() {
@@ -85,7 +85,7 @@ rm -f /www/luci-static/resources/view/aether.js
 
 if [ "$PURGE" -eq 1 ]; then
     warn "Purging config and identity data..."
-    for path in /var/run/aether-tor/bridges /var/run/aether-psiphon/profile.json; do
+    for path in /var/run/aether-tor/bridges /var/run/aether-psiphon/profile.json /var/run/aether-psiphon/recent; do
         dir=${path%/*}
         if [ -L "$dir" ]; then
             warn "Skipping linked runtime directory $dir"

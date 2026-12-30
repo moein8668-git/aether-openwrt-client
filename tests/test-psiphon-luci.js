@@ -33,7 +33,7 @@ L.require('view.aether');</script></body></html>`;
      const cmd = (args.params||[])[0];
      calls.push(cmd);
      if(cmd==='tor-probe') calls.push(args.params[1]);
-     data={code:0,stdout:cmd==='--version'?'aether '+version:cmd==='check-psiphon'?'Psiphon: IP: 192.0.2.2 (DE) 123ms':cmd==='psi-edge'?'TLS OK':'aether[77]: psiphon can leave from: DE NL\naether[77]: psiphon is ready; test\naether[77]: Tor private test\naether[77]: tor reaching the network: 46%: bootstrapping\naether[77]: tor bridge cert=DO_NOT_COPY'};
+     data={code:0,stdout:cmd==='releases'?'Latest aether-openwrt-client 0.14.0\nLatest Aether 2.7.0':cmd==='dashboard'?'CPU 13% • available 201 MiB • PID 77\nsample 77 12 24\nsample 77 64 128\nFinal 192.0.2.73 NL 23ms\nServer 1 ABC123 DE OSSH 1798492000 3\nLatest Aether 2.7.0':cmd==='--version'?'aether '+version:cmd==='check-psiphon'?'Psiphon: IP: 192.0.2.2 (DE) 123ms':cmd==='psi-edge'?'TLS OK':'aether[77]: psiphon can leave from: DE NL\naether[77]: psiphon is ready; test\naether[77]: Tor private test\naether[77]: tor reaching the network: 46%: bootstrapping\naether[77]: tor bridge cert=DO_NOT_COPY'};
     }
     return {jsonrpc:'2.0',id:q.id,result:[0,data]};
    }
@@ -93,6 +93,19 @@ L.require('view.aether');</script></body></html>`;
      await tab('Tor Smart Connect');
      await page.locator('[data-field="cbid.aether.main.tor_direct_secs"] input').fill('90');
     }
+    await page.getByText(/Requested Psiphon exit/).waitFor();
+    assert((await page.getByText(/Requested Psiphon exit/).innerText()).includes('Update available'));
+    assert(await page.locator('canvas').first().isVisible());
+    await tab('Recent servers • newest first');
+    await page.getByText(/ABC123.*connections 3/).waitFor();
+    const pending = page.waitForEvent('download');
+    await tab('Check releases');
+    page.once('dialog', dialog => dialog.dismiss());
+    await tab('Install client 0.14.0 and Aether 2.7.0');
+    assert(!calls.includes('update'));
+    await tab('Download diagnostics');
+    const report = fs.readFileSync(await (await pending).path(),'utf8');
+    assert(report.includes('CPU 13%') && !/192\.0|ABC123|DO_NOT_COPY/.test(report));
     await tab('Dashboard');
     await tab('Check exit IP, country and latency');
     await page.getByText(/192\.0\.2\.2/).first().waitFor();

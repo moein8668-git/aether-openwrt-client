@@ -68,6 +68,10 @@ config aether 'main'
 	option psiphon_dns ''
 	option psiphon_fast '0'
 	option psiphon_precheck '0'
+	option dashboard 0
+	option auto_exit 0
+	option update_notice 0
+	option psiphon_history 0
 	option stats '0'
 	option stats_secs '60'
 	option command_mode 'generated'

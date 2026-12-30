@@ -389,6 +389,7 @@ stage_file "etc/init.d/aether" 755 &&
 stage_file "usr/bin/aether-ctl" 755 &&
 stage_file "usr/bin/aether-run" 755 &&
 stage_file "usr/share/aether/validate.sh" 644 &&
+stage_file "usr/share/aether/monitor.sh" 644 &&
 stage_file "usr/bin/aether-watchdog" 755 &&
 stage_file "usr/share/rpcd/acl.d/luci-app-aether.json" 644 &&
 stage_file "usr/share/luci/menu.d/luci-app-aether.json" 644 &&
@@ -569,6 +570,7 @@ install_staged "etc/init.d/aether" 755 &&
 install_staged "usr/bin/aether-ctl" 755 &&
 install_staged "usr/bin/aether-run" 755 &&
 install_staged "usr/share/aether/validate.sh" 644 &&
+install_staged "usr/share/aether/monitor.sh" 644 &&
 install_staged "usr/bin/aether-watchdog" 755 &&
 install_staged "usr/share/rpcd/acl.d/luci-app-aether.json" 644 &&
 install_staged "usr/share/luci/menu.d/luci-app-aether.json" 644 &&

@@ -37,4 +37,20 @@ if [ "$AETHER_USE_HANDSHAKE" = 1 ]; then
 	export AETHER_HANDSHAKE_VIA
 fi
 
+# procd respawns without calling init. Reduce a managed pool under memory
+# pressure, but leave the user's saved target and custom JSON untouched.
+if [ "$AETHER_MANAGED_POOL" = 1 ]; then
+	. /usr/share/aether/validate.sh
+	profile="$PSI_RUNTIME/profile.json"
+	pool=$(sed -n 's/.*"ConnectionWorkerPoolSize":\([0-9]*\).*/\1/p' "$profile")
+	if [ -n "$pool" ]; then
+		safe=$(psi_pool "$pool") || exit 1
+		if [ "$safe" -lt "$pool" ]; then
+			tmp=$(mktemp "$PSI_RUNTIME/recovery.XXXXXX") || exit 1
+			sed "s/\"ConnectionWorkerPoolSize\":$pool/\"ConnectionWorkerPoolSize\":$safe/;s/\"ConnectionWorkerPoolMaxSize\":$pool/\"ConnectionWorkerPoolMaxSize\":$safe/" "$profile" >"$tmp" &&
+				mv "$tmp" "$profile" || { rm -f "$tmp"; exit 1; }
+		fi
+	fi
+fi
+
 exec /usr/bin/aether "$@"

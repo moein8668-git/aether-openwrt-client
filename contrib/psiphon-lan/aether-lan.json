@@ -1,0 +1,98 @@
+{
+  "log": {
+    "level": "warn"
+  },
+  "dns": {
+    "servers": [
+      {
+        "type": "https",
+        "tag": "tunnel-dns",
+        "server": "1.1.1.1",
+        "tls": {
+          "enabled": true,
+          "server_name": "cloudflare-dns.com"
+        },
+        "detour": "aether"
+      }
+    ],
+    "final": "tunnel-dns",
+    "disable_cache": true
+  },
+  "inbounds": [
+    {
+      "type": "redirect",
+      "tag": "lan",
+      "listen": "0.0.0.0",
+      "listen_port": 15181
+    },
+    {
+      "type": "direct",
+      "tag": "dns-in",
+      "listen": "0.0.0.0",
+      "listen_port": 15353
+    },
+    {
+      "type": "redirect",
+      "tag": "lan6",
+      "listen": "::",
+      "listen_port": 15184
+    },
+    {
+      "type": "direct",
+      "tag": "dns6",
+      "listen": "::",
+      "listen_port": 15354
+    },
+    {
+      "type": "tproxy",
+      "tag": "udp4",
+      "listen": "127.0.0.1",
+      "listen_port": 15182,
+      "network": "udp"
+    },
+    {
+      "type": "tproxy",
+      "tag": "udp6",
+      "listen": "::1",
+      "listen_port": 15183,
+      "network": "udp"
+    }
+  ],
+  "outbounds": [
+    {
+      "type": "socks",
+      "tag": "aether",
+      "server": "127.0.0.1",
+      "server_port": 1819,
+      "version": "5"
+    },
+    {
+      "type": "socks",
+      "tag": "gateway",
+      "server": "127.0.0.1",
+      "server_port": 15190,
+      "version": "5",
+      "network": "udp"
+    }
+  ],
+  "route": {
+    "rules": [
+      {
+        "inbound": [
+          "dns-in",
+          "dns6"
+        ],
+        "action": "hijack-dns"
+      },
+      {
+        "inbound": [
+          "udp4",
+          "udp6"
+        ],
+        "action": "route",
+        "outbound": "gateway"
+      }
+    ],
+    "final": "aether"
+  }
+}
