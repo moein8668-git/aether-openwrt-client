@@ -14,8 +14,10 @@ esac
 	[ "$(uci -q get aether.main.socks_listen)" = 127.0.0.1:1819 ] || exit 1
 command -v curl >/dev/null || exit 1
 trace() {
-	curl -q --noproxy '' -gfs --socks5-hostname 127.0.0.1:1819 \
-		--max-time 8 "https://$1/cdn-cgi/trace" | tr -d '\r' | grep -Eq "$2"
+	local result
+	result=$(curl -q --noproxy '' -gfs --socks5-hostname 127.0.0.1:1819 \
+		--max-time 8 "https://$1/cdn-cgi/trace") || return 1
+	printf '%s\n' "$result" | tr -d '\r' | grep -Eq "$2"
 }
 tried=''
 history=$(uci -q get aether.main.psiphon_history || true)

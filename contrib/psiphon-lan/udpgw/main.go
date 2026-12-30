@@ -170,6 +170,21 @@ func response(b []byte, d netip.AddrPort) []byte {
 	return append(h, b[3:]...)
 }
 
+// The caller holds the gateway lock. Invalid frames must not renew a flow.
+func (g *gateway) reply(id uint16, packet []byte) (*session, []byte) {
+	e, ok := g.entries[id]
+	if !ok {
+		return nil, nil
+	}
+	b := response(packet, e.dest)
+	if b == nil {
+		return nil, nil
+	}
+	e.last = time.Now()
+	g.entries[id] = e
+	return e.owner, b
+}
+
 func (g *gateway) receive(c net.Conn) {
 	defer func() {
 		g.Lock()
@@ -199,16 +214,10 @@ func (g *gateway) receive(c net.Conn) {
 			g.Unlock()
 			return
 		}
-		e, ok := g.entries[id]
-		if ok {
-			e.last = time.Now()
-			g.entries[id] = e
-		}
+		owner, b := g.reply(id, buf[:n])
 		g.Unlock()
-		if ok {
-			if b := response(buf[:n], e.dest); b != nil {
-				e.owner.socket.WriteToUDPAddrPort(b, e.owner.peer)
-			}
+		if owner != nil {
+			owner.socket.WriteToUDPAddrPort(b, owner.peer)
 		}
 	}
 }

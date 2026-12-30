@@ -57,9 +57,18 @@ probe_exit() { echo "$2 192.0.2.1 DE 4ms"; echo call >>"$MON/log"; }
 monitor_sample
 monitor_sample
 test "$(wc -l <"$MON/log")" -eq 2
+current_exit >"$MON/visible"
+grep -q '^Final 192.0.2.1 ' "$MON/visible"
 echo 'ABC123 DE OSSH 1 2' >"$MON/recent"
+test -z "$(current_exit)"
 monitor_sample
 test "$(wc -l <"$MON/log")" -eq 4
+service_pid() { :; }
+monitor_sample
+test -z "$(current_exit)"
+service_pid() { echo 123; }
+monitor_sample
+test "$(wc -l <"$MON/log")" -eq 6
 probe_exit() { echo "$2 192.0.2.1 DE 4ms"; echo 'XYZ123 FR OSSH 2 1' >"$MON/recent"; }
 retry=0
 monitor_sample

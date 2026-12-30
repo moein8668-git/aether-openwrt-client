@@ -271,6 +271,10 @@ start_service() {
 	config_get stats main stats '0'
 	config_get stats_secs main stats_secs '60'
 	config_get command_mode main command_mode 'generated'
+	lan_profile_compatible "$command_mode" "$psiphon_mode" "$socks_listen" "$supports_v24" || {
+		logger -t aether "ERROR: active LAN guard requires generated Psiphon-only mode and SOCKS on 127.0.0.1:1819"
+		return 1
+	}
 	config_get custom_command main custom_command ''
 	config_get upstream_proxy main upstream_proxy ''
 	config_get scan_mode main scan_mode 'balanced'

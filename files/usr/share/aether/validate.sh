@@ -485,7 +485,7 @@ psi_pool() {
 }
 
 psi_codes() {
-	printf '%s\n' "$1" | awk -F, 'NF>100 {exit 1}
+	printf '%s\n' "$1" | awk -F, 'NR>1 || NF>100 {exit 1}
 		{for(i=1;i<=NF;i++){
 			if(length($i)!=6 || $i~/[^0-9A-HJKMNP-TV-Z]/ || seen[$i]++) exit 1
 			printf "%s\"%s\"",(i>1?",":""),$i
@@ -579,8 +579,14 @@ psi_profile() {
 					printf "%s%s", (n?",":""), $i; n++
 				}}')
 		fi
-		preferred=$(psi_codes "$preferred")
-		avoided=$(psi_codes "$avoided")
+		# Temporary retries override a saved preference for this launch only.
+		preferred=$(printf '%s\n' "$preferred" | awk -F, -v skip="$avoided" '
+			BEGIN {n=split(skip,a,","); for(i=1;i<=n;i++) blocked[a[i]]=1}
+			{for(i=1;i<=NF;i++) if(!($i in blocked)) {
+				printf "%s%s", sep, $i; sep=","
+			}}')
+		preferred=$(psi_codes "$preferred") || return 1
+		avoided=$(psi_codes "$avoided") || return 1
 		salt=$(psi_salt) || { settings_error 'Cannot load private server salt'; return 1; }
 	fi
 	[ -n "$protocols$workers$list$salt" ] || return 0
@@ -706,4 +712,11 @@ prepare_tor_options() {
 		esac
 	done
 	return 0
+}
+
+# Recheck when Aether itself restarts: the LAN proxy may still be running.
+lan_profile_compatible() {
+	nft list chain inet fw4 aether_lan_guard >/dev/null 2>&1 || return 0
+	[ "$1" = generated ] && [ "$2" = only ] &&
+		[ "$3" = 127.0.0.1:1819 ] && [ "$4" = 1 ]
 }

@@ -114,3 +114,20 @@ func TestSharedChannel(t *testing.T) {
 		t.Fatal("stale flows after disconnect")
 	}
 }
+
+func TestInvalidReplyDoesNotRenewFlow(t *testing.T) {
+	d := netip.MustParseAddrPort("192.0.2.1:443")
+	old := time.Unix(1, 0)
+	owner := &session{}
+	g := gateway{entries: map[uint16]entry{1: {flow{owner, d}, old}}}
+	data := bytes.Repeat([]byte{7}, 1200)
+	packet := frame(1, false, d, data)[2:]
+	for _, bad := range [][]byte{packet[:4], frame(1, false, netip.MustParseAddrPort("192.0.2.1:444"), data)[2:]} {
+		if s, b := g.reply(1, bad); s != nil || b != nil || g.entries[1].last != old {
+			t.Fatal("invalid packet renewed or reached flow")
+		}
+	}
+	if s, b := g.reply(1, packet); s != owner || !bytes.HasSuffix(b, data) || !g.entries[1].last.After(old) {
+		t.Fatal("valid response failed")
+	}
+}

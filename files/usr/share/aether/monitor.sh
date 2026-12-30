@@ -61,7 +61,7 @@ END
 monitor_sample() {
 	local pid event stats next now cpu mem key expected
 	pid=$(service_pid)
-	case "$pid" in ''|*[!0-9]*) rm -f "$MON/exit" "$MON/resources"; return ;; esac
+	case "$pid" in ''|*[!0-9]*) previous=''; retry=0; rm -f "$MON/exit" "$MON/resources"; return ;; esac
 	now=$(date +%s)
 	logread -e aether 2>/dev/null | awk -v p="$pid" '
 		index($0,"aether[" p "]:") || index($0,"aether-run[" p "]:"){
@@ -97,11 +97,13 @@ monitor_sample() {
 			} >"$MON/probe"
 			retry=$((now+60))
 			if [ -s "$MON/probe" ] && [ "$key" = "$(session_key "$(service_pid)")" ]; then
-				mv "$MON/probe" "$MON/exit"
-				[ "$(wc -l <"$MON/exit")" -eq "$expected" ] && retry=$((now+300))
+				{ printf '%s\n' "$key"; cat "$MON/probe"; } >"$MON/next-exit" &&
+					mv "$MON/next-exit" "$MON/exit"
+				[ "$(wc -l <"$MON/exit")" -eq "$((expected+1))" ] && retry=$((now+300))
 			fi
 		fi
 	else
+		previous=''; retry=0
 		rm -f "$MON/exit"
 	fi
 	if [ "$(uci_get update_notice)" = 1 ] && [ "$now" -ge "$update_at" ]; then
@@ -122,6 +124,18 @@ policy_notice() {
 	fi
 }
 
+current_exit() {
+	local key rows
+	[ -s "$MON/exit" ] || return 0
+	{
+		IFS= read -r key || return 0
+		rows=$(cat)
+	} <"$MON/exit" || return 0
+	if [ "$key" = "$(session_key "$(service_pid)")" ]; then
+		printf '%s\n' "$rows"
+	fi
+}
+
 monitor_main() {
 	local previous='' retry=0 update_at=0
 	umask 077
@@ -136,7 +150,7 @@ monitor_main() {
 			if [ "$(uci_get dashboard)" = 1 ] && [ -n "$(service_pid)" ]; then
 				cat "$MON/resources" "$MON/chart" 2>/dev/null
 				awk '{printf "Today ↑%.2f ↓%.2f MiB • Month ↑%.2f ↓%.2f MiB\n",$5/1048576,$6/1048576,$8/1048576,$9/1048576}' "$MON/count" 2>/dev/null
-				[ "$(uci_get auto_exit)" = 1 ] && cat "$MON/exit" 2>/dev/null
+				[ "$(uci_get auto_exit)" = 1 ] && current_exit
 				[ "$(uci_get update_notice)" = 1 ] && cat "$MON/tags" 2>/dev/null
 			else
 				echo 'Enable dashboard sampling and start the service for live readings.'
